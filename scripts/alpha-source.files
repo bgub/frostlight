@@ -131,6 +131,7 @@ tests/manager_fixture.py
 tests/privacy-session.m
 tests/privacy.c
 tests/rate.c
+tests/setup.m
 tests/test_alpha_source.py
 tests/test_release_preflight.py
 tests/tray

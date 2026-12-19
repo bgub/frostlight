@@ -78,6 +78,8 @@ static void openSettings(NSString *pane) {
     [stack.widthAnchor constraintEqualToConstant:380].active = YES;
     for (NSView *view in @[ steps, address, hint ])
         [view.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
+    // Wrapping labels report their full height only after layout.
+    [stack layoutSubtreeIfNeeded];
     stack.frame = (NSRect){NSZeroPoint, stack.fittingSize};
     alert.accessoryView = stack;
 

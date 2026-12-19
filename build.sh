@@ -42,6 +42,8 @@ clang -fobjc-arc -Wall -Wextra -Werror tests/privacy-session.m -framework Cocoa 
 clang -fobjc-arc -Wall -Wextra -Werror tests/login-focus.m -framework Cocoa -framework SystemConfiguration -framework IOKit \
     -o "$stage/login-focus-test"
 "$stage/login-focus-test"
+clang -fobjc-arc -Wall tests/setup.m -framework Cocoa -framework SystemConfiguration -o "$stage/setup-test"
+"$stage/setup-test"
 clang -fobjc-arc -Wall tests/clipboard.m -framework Cocoa -o "$stage/clipboard-test"
 "$stage/clipboard-test"
 cargo test --locked
