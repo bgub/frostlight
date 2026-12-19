@@ -1,7 +1,27 @@
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 
 enum { FRAME_CREDITS = 4 };
+
+static inline double spatialBurstLimit(int ceiling) {
+    double limit = ceiling * 125000. * 0.08;
+    return limit < 48000 ? 48000 : limit;
+}
+
+// Only low-pass an active motion burst once an unfiltered frame in that burst
+// is large enough to matter. Small animations (like a blinking cursor fade)
+// stay sharp instead of triggering a full-screen blur/refine cycle.
+static inline int spatialFilterLevel(int level, bool moving, bool *filtering,
+                                     size_t burstBytes, int ceiling) {
+    if (!level || !moving) {
+        *filtering = false;
+        return 0;
+    }
+    if (!*filtering && (double)burstBytes >= spatialBurstLimit(ceiling) * 0.5)
+        *filtering = true;
+    return *filtering ? level : 0;
+}
 
 // FROST2 feedback runs on the serial input reader. An isolated keyframe,
 // decoder pause or late ACK must not dominate the next half-second.
@@ -42,9 +62,7 @@ static inline void observeFrame(AdaptiveRate *r, double now, double ackUs, doubl
     w->delayed += queuedUs >= 20000 || path > r->baseUs + 20000;
     // A large IDR can release several ACKs together. Waiting for half a
     // second of ACK arrivals here can let another entire burst through.
-    double burstLimit = r->ceiling * 125000. * 0.08;
-    if (burstLimit < 48000)
-        burstLimit = 48000;
+    double burstLimit = spatialBurstLimit(r->ceiling);
     if (ackUs >= 250000 && bytes > burstLimit / 2) {
         if (++r->severe >= 3) {
             r->level = 2;
@@ -97,11 +115,14 @@ static inline void observeFrame(AdaptiveRate *r, double now, double ackUs, doubl
     bool congested = (w->delayed * 3 >= w->samples || bursts) && meanBytes > budget * 0.5;
     // Spatial filtering costs detail. Reserve it for repeated large access
     // units on a slow path, and require several healthy windows to step up.
+    // Measure recovery against excess delay over baseUs so a healthy remote RTT
+    // does not trap spatial filtering above zero.
+    double excessAck = ack > r->baseUs ? ack - r->baseUs : 0;
     if (ack >= 150000 && meanBytes > burstLimit && period < 0.65) {
         if (r->level < 2)
             r->level++;
         r->stable = 0;
-    } else if (r->level && ack < 80000 && meanBytes < burstLimit / 2 && !congested && !excessive) {
+    } else if (r->level && excessAck < 80000 && meanBytes < burstLimit / 2 && !congested && !excessive) {
         if (++r->stable >= 6) {
             r->level--;
             r->stable = 0;

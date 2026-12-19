@@ -13,9 +13,10 @@ static dispatch_semaphore_t slots, credits;
 static VTCompressionSessionRef encoder;
 static CGDirectDisplayID targetID;
 static int encodedWidth, encodedHeight;
-static int currentMbps;
+static int currentMbps, ceilingMbps;
 static _Atomic int outstanding;
-static _Atomic int64_t sentPTS;
+static _Atomic int64_t sentPTS, burstStartPTS;
+static _Atomic size_t burstBytes;
 
 // Only the serial input reader updates the feedback windows. The encoder
 // consumes the latest targets without doing VideoToolbox work on that reader.
@@ -98,6 +99,8 @@ static void encoded(void *ctx __unused, void *ref __unused, OSStatus status,
         int64_t us = CMTimeConvertScale(pts, 1000000, 0).value;
         frostlightMedia(packet.bytes, packet.length, us, (uintptr_t)ref, false);
         sentPTS = us;
+        if (us >= burstStartPTS && packet.length > burstBytes)
+            burstBytes = packet.length;
         dispatch_semaphore_signal(slots);
     }
 }
@@ -369,7 +372,17 @@ static void submit(SCStream *source, CMSampleBufferRef sample) {
         generation++;
         CVPixelBufferRelease(still);
         still = NULL;
-        CVPixelBufferRef filtered = filteredImage(copy ?: image, moving ? spatialLevel : 0);
+        static bool spatialFiltering;
+        if (!moving) {
+            CMTime start = CMTIME_IS_VALID(lastPTS) && CMTimeCompare(pts, lastPTS) <= 0
+                               ? CMTimeAdd(lastPTS, CMTimeMake(1, 1000000))
+                               : pts;
+            burstStartPTS = CMTimeConvertScale(start, 1000000, 0).value;
+            burstBytes = 0;
+        }
+        int filterLevel =
+            spatialFilterLevel(spatialLevel, moving, &spatialFiltering, burstBytes, ceilingMbps);
+        CVPixelBufferRef filtered = filteredImage(copy ?: image, filterLevel);
         encodeImage(filtered ?: copy ?: image, pts, geometry);
         if (moving) {
             still = CVPixelBufferRetain(copy ?: image);
@@ -601,6 +614,7 @@ static void startEncoder(int width, int height, int mbps, bool window) {
     credits = dispatch_semaphore_create(FRAME_CREDITS);
     slots = dispatch_semaphore_create(3);
     currentMbps = mbps;
+    ceilingMbps = mbps;
     feedback = initialRate(mbps);
     targetFPS = 60;
     setupEncoder(width, height, window);

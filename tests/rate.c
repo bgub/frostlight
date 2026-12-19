@@ -38,6 +38,26 @@ static void spatialTests(void) {
     feed(&r, 10, 0.8, 300000, 10000, 0, 120000);
     assert(r.level == 0);
 
+    // A healthy remote RTT (~100ms) must still allow spatial filtering to recover.
+    r = initialRate(8);
+    feed(&r, 4, 0.2, 220000, 10000, 0, 120000);
+    assert(r.level == 1);
+    feed(&r, 1, 3., 105000, 5000, 0, 1000);
+    feed(&r, 50, 0.1, 105000, 5000, 0, 1000);
+    assert(r.level == 0);
+
+    // Small animations (such as a blinking cursor fade) must not engage spatial
+    // filtering even when level > 0, while a heavy scroll burst engages and holds
+    // filtering until motion stops.
+    bool filtering = false;
+    assert(spatialFilterLevel(2, false, &filtering, 0, 8) == 0 && !filtering);
+    assert(spatialFilterLevel(2, true, &filtering, 1200, 8) == 0 && !filtering);
+    assert(spatialFilterLevel(2, true, &filtering, 12000, 8) == 0 && !filtering);
+    assert(spatialFilterLevel(2, true, &filtering, 45000, 8) == 2 && filtering);
+    assert(spatialFilterLevel(2, true, &filtering, 5000, 8) == 2 && filtering);
+    assert(spatialFilterLevel(2, false, &filtering, 45000, 8) == 0 && !filtering);
+    assert(spatialFilterLevel(2, true, &filtering, 1000, 8) == 0 && !filtering);
+
     // The pending original survives a busy first timer. A newer sample
     // cancels it, and ordinary refinements never wait for credits.
     assert(refineAction(false, false, true) == RetryOriginal);
