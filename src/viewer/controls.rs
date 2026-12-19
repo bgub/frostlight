@@ -68,7 +68,17 @@ pub(super) fn closes(e: SDL_Event) -> bool {
     }
 }
 pub(super) fn discard_pending() -> bool {
-    std::iter::from_fn(|| wait_event(0)).any(closes)
+    // wait_event(0) stops at any SDL_EVENT_POLL_SENTINEL left behind by a prior
+    // wait_event(timeout > 0), leaving events queued after the sentinel undrained.
+    unsafe {
+        SDL_PumpEvents();
+        let mut e = std::mem::zeroed();
+        let mut closed = false;
+        while SDL_PeepEvents(&mut e, 1, SDL_GETEVENT, SDL_EVENT_FIRST.0, SDL_EVENT_LAST.0) > 0 {
+            closed |= closes(e);
+        }
+        closed
+    }
 }
 pub(super) fn offline(delay: std::time::Duration, offer: bool) -> Offline {
     let before = crate::clock::Tick::now();
@@ -538,6 +548,9 @@ mod tests {
         };
         offline_click();
         assert_eq!(offline(wait, false), Offline::Retry);
+        // Leave an SDL poll sentinel ahead of the next click, as a real wait_event loop does.
+        offline_click();
+        assert!(wait_event(20).is_some());
         offline_click();
         assert!(!discard_pending());
         assert_eq!(offline(wait, true), Offline::Retry);
