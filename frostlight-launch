@@ -40,8 +40,21 @@ log=$(mktemp "$dir/frostlight.XXXXXXXX") || exec "$lib/frostlight" "$@"
 "$lib/frostlight" "$@" 2>"$log"
 status=$?
 cat "$log" >&2
-mv -fT -- "$log" "$dir/frostlight.log"
-if (( status )) && command -v notify-send >/dev/null; then
-    notify-send 'Frostlight could not connect' 'Run the same command in a terminal for details.'
+if [[ $(uname -s) == Darwin ]]; then
+    if [[ ! -d "$dir/frostlight.log" ]]; then
+        mv -f -- "$log" "$dir/frostlight.log"
+    else
+        rm -f -- "$log"
+    fi
+else
+    mv -fT -- "$log" "$dir/frostlight.log"
+fi
+if (( status )); then
+    if command -v notify-send >/dev/null; then
+        notify-send 'Frostlight could not connect' 'Run the same command in a terminal for details.'
+    elif [[ $(uname -s) == Darwin ]] && command -v osascript >/dev/null; then
+        osascript -e 'on run argv' -e 'display notification (item 2 of argv) with title (item 1 of argv)' -e 'end run' -- \
+            'Frostlight could not connect' 'Run the same command in a terminal for details.' >/dev/null 2>&1 || true
+    fi
 fi
 exit "$status"

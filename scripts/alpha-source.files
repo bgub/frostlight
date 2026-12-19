@@ -41,6 +41,7 @@ frostlight-tray
 frostlight.desktop
 install-files.py
 install-linux
+install-macos
 launcher/Cargo.lock
 launcher/Cargo.toml
 launcher/LINUX.md
@@ -75,6 +76,7 @@ mac/PrivacySession.m
 mac/Rate.h
 mac/Setup.m
 mac/Video.m
+mac/Viewer.m
 mac/WindowGeometry.h
 mac/Windows.m
 native/codec.c

@@ -15,6 +15,8 @@ use std::{
 };
 unsafe extern "C" {
     fn frostlight_window_icon(window: *mut SDL_Window, png: *const u8, len: usize);
+    #[cfg(target_os = "macos")]
+    fn frostlight_mac_keyboard_grab(window: *mut SDL_Window, capture: bool) -> bool;
 }
 
 pub(super) unsafe fn renderer(window: *mut SDL_Window) -> *mut SDL_Renderer {
@@ -162,6 +164,8 @@ pub struct Display {
 impl Drop for Display {
     fn drop(&mut self) {
         unsafe {
+            #[cfg(target_os = "macos")]
+            frostlight_mac_keyboard_grab(self.window, false);
             SDL_SetCursor(SDL_GetDefaultCursor());
             if !self.cursor.is_null() {
                 SDL_DestroyCursor(self.cursor)
@@ -318,10 +322,17 @@ impl Display {
         unsafe { SDL_GetWindowFlags(self.window).0 & SDL_WINDOW_FULLSCREEN.0 != 0 }
     }
     pub fn keyboard_grab(&self, capture: bool) {
-        if unsafe { SDL_SetWindowKeyboardGrab(self.window, capture) } {
+        let sdl_ok = unsafe { SDL_SetWindowKeyboardGrab(self.window, capture) };
+        #[cfg(target_os = "macos")]
+        let ok = unsafe { frostlight_mac_keyboard_grab(self.window, capture) } && sdl_ok;
+        #[cfg(not(target_os = "macos"))]
+        let ok = sdl_ok;
+        if ok {
             self.grab_error.set(None);
         } else {
-            eprintln!("Could not change shortcut capture: {}", error());
+            if !sdl_ok {
+                eprintln!("Could not change shortcut capture: {}", error());
+            }
             let message = if capture {
                 "Some shortcuts stay local"
             } else {

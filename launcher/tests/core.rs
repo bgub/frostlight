@@ -92,12 +92,20 @@ fn terminal_setup_and_picker_handoffs() -> anyhow::Result<()> {
     }
     assert_eq!(bytes, fs::read(path)?);
     assert!(!run("invalid", "").status.success());
-    assert!(!run("gpui", "--windows").status.success());
-    let calls = root.join("calls");
-    assert!(!calls.exists());
+    #[cfg(target_os = "linux")]
+    {
+        assert!(!run("gpui", "--windows").status.success());
+        let calls = root.join("calls");
+        assert!(!calls.exists());
 
-    // A failed GPUI startup can dispatch once. A failed viewer is final.
-    assert_eq!(run("auto", "--windows").status.code(), Some(19));
+        // A failed GPUI startup can dispatch once. A failed viewer is final.
+        assert_eq!(run("auto", "--windows").status.code(), Some(19));
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        assert_eq!(sdl("--windows").status.code(), Some(19));
+    }
+    let calls = root.join("calls");
     assert_eq!(
         sdl("--machine book --choose org.Mail --private")
             .status

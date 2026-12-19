@@ -1,4 +1,5 @@
-// Wayland owns clipboard negotiation. Never inspect it until a paste gesture.
+// Wayland owns clipboard negotiation on Linux; macOS uses NSPasteboard.
+// Never inspect the local clipboard until an explicit paste gesture.
 use crate::protocol::MAX_TRANSFER;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -10,6 +11,21 @@ use std::{
 };
 use url::Url;
 
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn frostlight_mac_clipboard_read(out_data: *mut *mut u8, out_len: *mut usize) -> bool;
+    fn frostlight_mac_clipboard_write_text(utf8: *const u8, len: usize) -> bool;
+    fn frostlight_mac_clipboard_write_png(png: *const u8, len: usize) -> bool;
+    fn frostlight_mac_clipboard_write_files(
+        paths: *const *const std::ffi::c_char,
+        count: usize,
+    ) -> bool;
+    fn frostlight_mac_free(ptr: *mut std::ffi::c_void);
+    #[cfg(test)]
+    fn frostlight_mac_clipboard_selftest(file_path: *const std::ffi::c_char) -> bool;
+}
+
+#[cfg(target_os = "linux")]
 fn paste(args: &[&str]) -> Result<Vec<u8>> {
     let mut child = Command::new("timeout")
         .args(["-k", "1", "4", "wl-paste"])
@@ -32,6 +48,7 @@ fn paste(args: &[&str]) -> Result<Vec<u8>> {
     );
     Ok(bytes)
 }
+#[cfg(target_os = "linux")]
 pub fn local() -> Result<Vec<u8>> {
     let formats = String::from_utf8(paste(&["--list-types"])?)?;
     for (mime, kind) in [
@@ -62,6 +79,19 @@ pub fn local() -> Result<Vec<u8>> {
         return Ok(packet);
     }
     bail!("Copy text, a PNG image or regular files first")
+}
+#[cfg(target_os = "macos")]
+pub fn local() -> Result<Vec<u8>> {
+    let mut ptr = std::ptr::null_mut();
+    let mut len = 0usize;
+    let ok = unsafe { frostlight_mac_clipboard_read(&mut ptr, &mut len) };
+    ensure!(
+        ok && !ptr.is_null() && (1..=MAX_TRANSFER).contains(&len),
+        "Copy text, a PNG image or regular files first"
+    );
+    let packet = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
+    unsafe { frostlight_mac_free(ptr.cast()) };
+    Ok(packet)
 }
 pub fn files(paths: &[PathBuf]) -> Result<Vec<u8>> {
     ensure!((1..=64).contains(&paths.len()), "Select 1–64 files");
@@ -105,7 +135,10 @@ const SPOOL_LIMIT: u64 = 4 * MAX_TRANSFER as u64;
 
 struct Staged {
     dir: tempfile::TempDir,
+    #[cfg(any(target_os = "linux", test))]
     uris: Vec<u8>,
+    #[cfg(target_os = "macos")]
+    paths: Vec<PathBuf>,
 }
 
 fn prune(root: &Path, now: std::time::SystemTime) -> Result<u64> {
@@ -168,6 +201,8 @@ fn extract(mut data: &[u8], runtime: &Path) -> Result<Staged> {
     fs::create_dir(&files)?;
     fs::File::create_new(dir.path().join(".frostlight-v1"))?;
     let mut uris = String::new();
+    #[cfg(target_os = "macos")]
+    let mut paths = Vec::new();
     let mut count = 0;
     while !data.is_empty() {
         count += 1;
@@ -192,19 +227,25 @@ fn extract(mut data: &[u8], runtime: &Path) -> Result<Staged> {
         let path = files.join(name);
         fs::File::create_new(&path)?.write_all(&data[n..n + len])?;
         uris.push_str(
-            Url::from_file_path(path)
+            Url::from_file_path(&path)
                 .map_err(|_| anyhow::anyhow!("Invalid file path"))?
                 .as_str(),
         );
         uris.push_str("\r\n");
+        #[cfg(target_os = "macos")]
+        paths.push(path);
         data = &data[n + len..];
     }
     ensure!(count > 0, "Empty file list");
     Ok(Staged {
         dir,
+        #[cfg(any(target_os = "linux", test))]
         uris: uris.into_bytes(),
+        #[cfg(target_os = "macos")]
+        paths,
     })
 }
+#[cfg(target_os = "linux")]
 pub fn publish(packet: Vec<u8>, drag: bool) -> Result<()> {
     let (&kind, data) = packet.split_first().context("Missing clipboard type")?;
     let mut staged = None;
@@ -216,8 +257,7 @@ pub fn publish(packet: Vec<u8>, drag: bool) -> Result<()> {
         }
         b'I' if !drag && data.starts_with(b"\x89PNG\r\n\x1a\n") => ("image/png", data),
         b'F' => {
-            let root =
-                PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").context("No runtime directory")?);
+            let root = crate::settings::runtime_dir()?;
             let batch = extract(data, &root)?;
             staged = Some(batch.dir);
             uris = batch.uris;
@@ -247,6 +287,46 @@ pub fn publish(packet: Vec<u8>, drag: bool) -> Result<()> {
     }
     Ok(())
 }
+#[cfg(target_os = "macos")]
+pub fn publish(packet: Vec<u8>, drag: bool) -> Result<()> {
+    let (&kind, data) = packet.split_first().context("Missing clipboard type")?;
+    match kind {
+        b'T' if !drag => {
+            std::str::from_utf8(data)?;
+            ensure!(
+                unsafe { frostlight_mac_clipboard_write_text(data.as_ptr(), data.len()) },
+                "macOS refused clipboard text"
+            );
+        }
+        b'I' if !drag && data.starts_with(b"\x89PNG\r\n\x1a\n") => {
+            ensure!(
+                unsafe { frostlight_mac_clipboard_write_png(data.as_ptr(), data.len()) },
+                "macOS refused clipboard image"
+            );
+        }
+        b'F' => {
+            let root = crate::settings::runtime_dir()?;
+            let batch = extract(data, &root)?;
+            let cpaths: Vec<std::ffi::CString> = batch
+                .paths
+                .iter()
+                .map(|p| {
+                    std::ffi::CString::new(p.as_os_str().as_encoded_bytes())
+                        .context("Invalid staged path")
+                })
+                .collect::<Result<_>>()?;
+            let ptrs: Vec<*const std::ffi::c_char> = cpaths.iter().map(|s| s.as_ptr()).collect();
+            ensure!(
+                unsafe { frostlight_mac_clipboard_write_files(ptrs.as_ptr(), ptrs.len()) },
+                "macOS refused clipboard files"
+            );
+            let _ = batch.dir.keep();
+        }
+        _ => bail!("Invalid clipboard data"),
+    }
+    Ok(())
+}
+#[cfg(target_os = "linux")]
 pub fn notify(error: &str) {
     if !Command::new("timeout")
         .args([
@@ -264,6 +344,31 @@ pub fn notify(error: &str) {
     {
         eprintln!("Frostlight transfer failed: {error}");
     }
+}
+#[cfg(target_os = "macos")]
+pub fn notify(error: &str) {
+    eprintln!("Frostlight transfer failed: {error}");
+    let _ = Command::new("/usr/bin/osascript")
+        .args([
+            "-e",
+            "on run argv",
+            "-e",
+            "display notification (item 2 of argv) with title (item 1 of argv)",
+            "-e",
+            "end run",
+            "--",
+            "frostlight transfer",
+            error,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|mut child| {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        });
 }
 #[test]
 fn file_round_trip() -> Result<()> {
@@ -298,6 +403,7 @@ fn file_round_trip() -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn clipboard_formats() -> Result<()> {
     // Run with isolated stand-ins for wl-clipboard. Never talk to the user's
@@ -351,6 +457,17 @@ fn clipboard_formats() -> Result<()> {
     assert!(local().is_err());
     assert!(publish(b"Ttest".to_vec(), false).is_err());
     notify("Synthetic failure");
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn clipboard_formats_macos() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("frostlight file #1");
+    fs::write(&path, [255, 0, 3])?;
+    let cpath = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())?;
+    assert!(unsafe { frostlight_mac_clipboard_selftest(cpath.as_ptr()) });
     Ok(())
 }
 

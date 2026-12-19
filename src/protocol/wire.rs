@@ -30,7 +30,7 @@ pub struct Header {
     pub wait_us: u32,
 }
 impl Header {
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(frostlight_host, test))]
     pub fn bytes(self) -> [u8; HEADER] {
         let mut b = [0; HEADER];
         b[..4].copy_from_slice(&self.kind);
@@ -43,7 +43,7 @@ impl Header {
         b[40..44].copy_from_slice(&self.wait_us.to_be_bytes());
         b
     }
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(frostlight_client, test))]
     pub fn read(r: &mut impl Read) -> Result<Self> {
         let mut b = [0; HEADER];
         r.read_exact(&mut b)?;
@@ -123,7 +123,7 @@ impl Assembly {
         );
         Ok(std::mem::take(self).bytes)
     }
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(frostlight_host, test))]
     pub fn cancel(&mut self, id: u64) -> Result<()> {
         ensure!(self.first.is_some_and(|h| h.id == id), "Unknown transfer");
         *self = Self::default();
