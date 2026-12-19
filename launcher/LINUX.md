@@ -63,6 +63,9 @@ coverage. Test that separately with a disposable app under supervision.
 
 ## Controls and desktop integration
 
+- **Smooth scrolling** accumulates fractional wheel motion on each axis so
+  slow touchpad gestures can scroll or zoom in the mirrored app. Scrolling
+  with different modifiers or leaving the window clears pending fractions.
 - **App shortcuts** starts on **Standard**, forwarding SDL modifiers. When
   adding a new Mac on Hyprland with `/usr/share/omarchy/version` present, the
   launcher selects **Omarchy** to restore Command for compositor-remapped

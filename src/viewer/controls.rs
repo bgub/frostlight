@@ -9,6 +9,31 @@ use crate::protocol::{COMMAND, CONTROL, Command};
 use anyhow::Result;
 use sdl3_sys::everything::*;
 
+// The Mac accepts whole pixels, but a high-resolution wheel or touchpad can
+// send a long sequence of events smaller than one pixel each.
+#[derive(Default)]
+struct WheelMotion {
+    vertical: f64,
+    horizontal: f64,
+    modifiers: i32,
+}
+
+impl WheelMotion {
+    fn pixels(&mut self, y: f32, x: f32, modifiers: i32) -> (i32, i32) {
+        fn axis(remainder: &mut f64, delta: f32) -> i32 {
+            let pixels = f64::from(delta) * 36.0 + *remainder;
+            let whole = pixels.round_ties_even();
+            *remainder = pixels - whole;
+            whole as i32
+        }
+        if modifiers != self.modifiers {
+            *self = Self::default();
+            self.modifiers = modifiers;
+        }
+        (axis(&mut self.vertical, y), axis(&mut self.horizontal, x))
+    }
+}
+
 pub struct Controls {
     pub bar: Bar,
     pub keyboard: Keyboard,
@@ -18,6 +43,7 @@ pub struct Controls {
     local_buttons: u32,
     drops: Vec<std::path::PathBuf>,
     dragging: bool,
+    wheel: WheelMotion,
     shortcut: Option<SDL_Keycode>,
     held_modifiers: SDL_Keymod,
     omarchy: bool,
@@ -136,6 +162,7 @@ impl Controls {
             local_buttons: 0,
             drops: vec![],
             dragging: false,
+            wheel: WheelMotion::default(),
             shortcut: None,
             held_modifiers: SDL_KMOD_NONE,
             omarchy: options.machine.settings.omarchy_shortcuts,
@@ -229,6 +256,7 @@ impl Controls {
             }
             SDL_EVENT_WINDOW_EXPOSED | SDL_EVENT_WINDOW_FOCUS_GAINED => change.repaint = true,
             SDL_EVENT_WINDOW_MOUSE_LEAVE => {
+                self.wheel = WheelMotion::default();
                 if self.dragging && tx.transfers() {
                     send(Command::DragOut)?;
                     self.dragging = false;
@@ -239,6 +267,7 @@ impl Controls {
                 self.keyboard.pressed = None;
             }
             SDL_EVENT_WINDOW_FOCUS_LOST => {
+                self.wheel = WheelMotion::default();
                 self.drops.clear();
                 self.shortcut = None;
                 self.held_modifiers = SDL_KMOD_NONE;
@@ -372,11 +401,11 @@ impl Controls {
                     && self.keyboard.hit(size, x, y).is_none()
                     && self.pointer(d, tx, w.mouse_x, w.mouse_y, false)?
                 {
-                    send(Command::Wheel(
-                        (w.y * 36.) as i32,
-                        (w.x * 36.) as i32,
-                        mods(unsafe { SDL_GetModState() }),
-                    ))?;
+                    let modifiers = mods(unsafe { SDL_GetModState() });
+                    let (dy, dx) = self.wheel.pixels(w.y, w.x, modifiers);
+                    if (dy, dx) != (0, 0) {
+                        send(Command::Wheel(dy, dx, modifiers))?;
+                    }
                 }
             }
             _ => {}
@@ -436,6 +465,43 @@ mod tests {
             };
             c.handle(d, tx, e).unwrap();
         }
+    }
+
+    #[test]
+    fn fractional_wheel_motion_matches_whole_steps() {
+        let mut wheel = WheelMotion::default();
+        let mut total = (0, 0);
+        for _ in 0..64 {
+            let (dy, dx) = wheel.pixels(1.0 / 64.0, -1.0 / 128.0, 0);
+            total.0 += dy;
+            total.1 += dx;
+        }
+        assert_eq!(total, (36, -18));
+        assert_eq!(wheel.pixels(-1.0, 1.0, 0), (-36, 36));
+    }
+
+    #[test]
+    fn wayland_value120_steps_preserve_motion_and_idle_axis() {
+        let mut wheel = WheelMotion::default();
+        let mut total = 0;
+        for _ in 0..120 {
+            let (dy, dx) = wheel.pixels(1.0 / 120.0, 0.0, 0);
+            assert_eq!(dx, 0);
+            total += dy;
+        }
+        assert_eq!(total, 36);
+        assert_eq!(wheel.pixels(0.0, 1.0 / 8.0, 0), (0, 4));
+        assert_eq!(wheel.pixels(-1.0, 0.0, 0), (-36, 0));
+        assert_eq!(wheel.pixels(0.0, -1.0 / 8.0, 0), (0, -4));
+    }
+
+    #[test]
+    fn wheel_remainders_do_not_cross_modifiers() {
+        let mut wheel = WheelMotion::default();
+        let fine = 1.0 / 128.0;
+        assert_eq!(wheel.pixels(fine, 0.0, 0), (0, 0));
+        assert_eq!(wheel.pixels(fine, 0.0, 1), (0, 0));
+        assert_eq!(wheel.pixels(fine, 0.0, 1), (1, 0));
     }
 
     #[test]
