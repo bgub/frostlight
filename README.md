@@ -1,13 +1,13 @@
 # Frostlight
 
-Open a Mac app from your Linux app menu. Its window runs on the Mac and
-appears alongside your Wayland windows, with its own icon, audio and input.
-You can also pick a specific window or stream the whole desktop.
+Open a Mac app from your Linux desktop or another Mac. Its window runs on the
+host Mac and appears alongside your local windows, with its own icon, audio and
+input. You can also pick a specific window or stream the whole desktop.
 
-**Source alpha.** Start with a Mac you control, awake and signed in, and a
-Linux desktop that can reach it over SSH. Both computers share the Mac's
-real session. Someone at the Mac can see your work, change focus or move the
-pointer. Copy and paste can replace either clipboard.
+**Source alpha.** Start with a host Mac you control, awake and signed in, and a
+Linux Wayland desktop or client Mac that can reach it over SSH. Both computers
+share the host Mac's real session. Someone at the host Mac can see your work,
+change focus or move the pointer. Copy and paste can replace either clipboard.
 
 [Install and uninstall](docs/install.md) · [Compatibility](docs/compatibility.md) ·
 [Security](SECURITY.md) · [Privacy](PRIVACY.md)
@@ -50,14 +50,23 @@ The build tests and signs the app locally. No developer account is required.
    and save the SSH fingerprint. Reopen Frostlight to recheck permissions,
    then close setup. Keep the Mac awake.
 
-### 2. Install on Linux
+### 2. Install the client (Linux or macOS)
 
-Use a Wayland session and the [Linux build dependencies](docs/install.md#linux-wayland).
+**On Linux Wayland**, install the [Linux build dependencies](docs/install.md#linux-wayland).
 The app palette uses Vulkan. For a desktop without working Vulkan, use
 the SDL window picker below. Install as your own user.
 
 ```sh
 ./install-linux
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+**On a client Mac (Mac to Mac)**, install the [macOS client dependencies](docs/install.md#macos-client)
+and run the client installer:
+
+```sh
+brew install cmake pkg-config sdl3 ffmpeg cairo opus
+./install-macos
 export PATH="$HOME/.local/bin:$PATH"
 ```
 

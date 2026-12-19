@@ -17,6 +17,9 @@ jobs:
         include:
           - name: macOS host
             runner: macos-15
+          - name: macOS client
+            runner: macos-15
+            mac_client: true
           - name: Ubuntu 26.04 · viewer and installer
             runner: ubuntu-26.04
             installer: true
@@ -45,6 +48,9 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           brew install opus python@3.13
+          if [[ "${{ matrix.mac_client }}" == "true" ]]; then
+            brew install cmake pkg-config sdl3 ffmpeg cairo
+          fi
           echo "$(brew --prefix python@3.13)/libexec/bin" >> "$GITHUB_PATH"
 
       - name: Install Linux dependencies
@@ -79,10 +85,39 @@ jobs:
           tests/doctor
 
       - name: Test the host and verify the ad hoc Mac archive
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && !matrix.mac_client
         run: |
           cd "$RUNNER_TEMP/source"
           ./packaging/macos "$RUNNER_TEMP/packages"
+
+      - name: Test the macOS client, launcher, manager and installer
+        if: matrix.mac_client
+        env:
+          SDL_VIDEO_DRIVER: dummy
+          SDL_AUDIO_DRIVER: dummy
+          SDL_RENDER_DRIVER: software
+          FROSTLIGHT_DECODER: software
+          FROSTLIGHT_TEST_PROFILE: core
+        run: |
+          cd "$RUNNER_TEMP/source"
+          pkg-config --modversion sdl3 libavcodec libavutil cairo opus
+          cargo clippy --locked --all-features --all-targets -- -D warnings
+          cargo test --locked --all-features
+          cargo clippy --locked --manifest-path launcher/Cargo.toml --all-targets -- -D warnings
+          cargo test --locked --manifest-path launcher/Cargo.toml
+          cargo build --release --locked --features mac-client --bin frostlight-client
+          FROSTLIGHT_TEST_BIN="$PWD/target/release/frostlight-client" python3 -B tests/manager.py
+          real_home="$HOME"
+          tmp_home="$(mktemp -d /private/tmp/fl-macos-install.XXXXXX)"
+          trap 'rm -rf "$tmp_home"' EXIT
+          HOME="$tmp_home" RUSTUP_HOME="${RUSTUP_HOME:-$real_home/.rustup}" CARGO_HOME="${CARGO_HOME:-$real_home/.cargo}" \
+            ./install-macos
+          HOME="$tmp_home" "$tmp_home/.local/bin/frostlight" --test
+          HOME="$tmp_home" "$tmp_home/.local/bin/frostlight" launcher --help
+          HOME="$tmp_home" "$tmp_home/.local/bin/frostlight" doctor --help
+          HOME="$tmp_home" ./install-macos --uninstall
+          test ! -e "$tmp_home/.local/bin/frostlight"
+          test ! -e "$tmp_home/.local/lib/frostlight"
 
       - name: Test the viewer and headless Wayland sessions
         if: runner.os == 'Linux'

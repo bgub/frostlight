@@ -8,9 +8,9 @@ much more access than the window on screen suggests.
 ## Before connecting
 
 1. Limit macOS Remote Login to the intended account. Verify the SSH host
-   fingerprint on the Mac before accepting it on Linux. Stop on a changed
-   or unknown key. Check the destination and fingerprint independently.
-2. Protect the Linux login, SSH configuration, agent and keys. Prefer a
+   fingerprint on the host Mac before accepting it on the client. Stop on a
+   changed or unknown key. Check the destination and fingerprint independently.
+2. Protect the client login, SSH configuration, agent and keys. Prefer a
    dedicated passphrase-protected key. A separate key helps revocation.
    By default it still grants shell access. Keep both systems, the SSH
    client and media libraries up to date.
@@ -31,21 +31,34 @@ much more access than the window on screen suggests.
   remote shell are still trusted. Never expose the bridge or its binary
   protocol through an unauthenticated listener. The peer supplies media,
   clipboard data, icons and other input to local parsers and native codecs.
-- **Local processes.** The Linux manager and Mac query and stream bridges use
-  Unix sockets with private directories and same-user peer checks. The Linux
-  manager can keep an authenticated SSH connection open and lend it to
-  viewers. Treat its control sockets like the active SSH login. The tray
-  uses the session D-Bus. These checks do not distinguish trusted programs
-  from other programs running under the same account. Keep user directories,
-  the runtime directory, service definitions and installed helpers private
-  and writable only by trusted users.
+- **Local processes.** The resident manager and Mac query and stream bridges
+  use Unix sockets with private directories and same-user peer checks. When
+  running, the resident manager can keep an authenticated SSH connection open
+  and lend it to viewers. Treat its control sockets like the active SSH login.
+  On Linux, the manager runs as an optional `systemd --user` service and the
+  tray uses the session D-Bus. On macOS, Frostlight uses direct SSH by default
+  and never spawns an unsupervised background daemon; the manager runs only if
+  you start `frostlight manager serve` explicitly or install an opt-in
+  `launchd` user agent (`com.bgub.frostlight.manager`). Run
+  `frostlight manager stop` to close resident connections. These checks do not
+  distinguish trusted programs from other programs running under the same
+  account. Keep user directories, the runtime directory, service definitions,
+  pinned `.app` bundles under `~/Applications/Frostlight Apps` (which wrap
+  `~/.local/bin/frostlight` with validated bundle/machine IDs and ownership
+  markers), and installed helpers private and writable only by trusted users.
 - **Input.** Desktop control acts on the shared desktop. Window targeting
   checks process and window identity, geometry and focus where applicable.
   Focus can change between checking and delivering input. Menus, dialogs,
   keyboard shortcuts and drag operations can affect other windows.
   Avoid concurrent local input. Use `--view-only` to suppress remote input
   and transfers. Opening an app or creating a virtual display can still
-  change the desktop. An SSH user can request a different session.
+  change the desktop. An SSH user can request a different session. On a client
+  Mac, optional Accessibility permission enables a session `CGEventTap` only
+  while the viewer window is active and fullscreen or shortcut capture is on,
+  forwarding WindowServer-reserved Command shortcuts (`Cmd+Tab`, `Cmd+Space`,
+  `Cmd+H`, `Cmd+M`, `Cmd+Q`, `Cmd+\``) while leaving `Ctrl+Shift` disconnect,
+  fullscreen and mute shortcuts local. Without client Accessibility, the
+  viewer still works and those shortcuts stay local.
 - **Clipboard and files.** Transfers are enabled by default for interactive
   streams. Either endpoint can replace clipboard contents. A connected
   viewer trusts incoming clipboard messages without asking separately for

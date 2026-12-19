@@ -3,10 +3,11 @@ use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::{Image, ImageFormat};
 use serde::Deserialize;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 use std::{
     collections::HashMap,
     fs,
-    path::PathBuf,
     process::{Command, Stdio},
     sync::Arc,
     time::Duration,
@@ -83,6 +84,7 @@ fn permissions(raw: &str, elapsed: Duration) -> Result<String> {
         flag("AX=")?
     ))
 }
+#[cfg(target_os = "linux")]
 pub fn entry(base: &std::path::Path, m: &Machine, default: bool, b: &str) -> PathBuf {
     let dir = base.join("applications");
     let new = dir.join(format!("{}.desktop", m.pin_id(b)));
@@ -93,11 +95,24 @@ pub fn entry(base: &std::path::Path, m: &Machine, default: bool, b: &str) -> Pat
         new
     }
 }
+pub fn is_pinned(base: &std::path::Path, m: &Machine, default: bool, b: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        entry(base, m, default, b).is_file()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = default;
+        let marker = format!("app:{}:{b}\n", m.id);
+        crate::desktop_pin::find_mac_pin(&crate::desktop_pin::mac_apps_dir(base), &marker).is_some()
+    }
+}
 pub(super) use crate::settings::atomic_write as write;
 pub fn pin(m: &Machine, default: bool, bundle: &str, app: &ApplicationInfo) -> Result<bool> {
     let icon = app.icon.as_ref().map_or(&[][..], |i| i.bytes.as_slice());
     pin_in(&data(), m, default, bundle, &app.name, icon)
 }
+#[cfg(target_os = "linux")]
 fn pin_in(
     base: &std::path::Path,
     m: &Machine,
@@ -133,6 +148,35 @@ fn pin_in(
         icon_file.display()
     );
     write(file, desktop.as_bytes())?;
+    Ok(true)
+}
+#[cfg(target_os = "macos")]
+fn pin_in(
+    base: &std::path::Path,
+    m: &Machine,
+    _default: bool,
+    bundle: &str,
+    name: &str,
+    icon: &[u8],
+) -> Result<bool> {
+    ensure!(valid(bundle), "Unsupported app identifier");
+    let dir = crate::desktop_pin::mac_apps_dir(base);
+    let marker = format!("app:{}:{bundle}\n", m.id);
+    if let Some(existing) = crate::desktop_pin::find_mac_pin(&dir, &marker) {
+        fs::remove_dir_all(existing)?;
+        return Ok(false);
+    }
+    ensure!(icon.starts_with(b"\x89PNG"), "Missing app icon");
+    let clean = name.replace(['\n', '\r', '\\'], " ");
+    let display = format!("{clean} ({})", m.host);
+    crate::desktop_pin::write_mac_app(
+        &dir,
+        &display,
+        &format!("com.bgub.frostlight.app.{}.{bundle}", m.id),
+        &format!("{marker}{clean}\n"),
+        &format!("remote {bundle} --machine {}", m.selector()),
+        Some(icon),
+    )?;
     Ok(true)
 }
 
@@ -171,6 +215,7 @@ impl Machine {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn desktop_entry_round_trip() -> Result<()> {
     let root = std::env::temp_dir().join(format!("frostlight-entry-test-{}", std::process::id()));
@@ -208,6 +253,40 @@ fn desktop_entry_round_trip() -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_app_pin_round_trip() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let id = "test.frostlight.Example";
+    let m = Machine {
+        id: "0123456789abcdef".into(),
+        host: "studio".into(),
+        ..Default::default()
+    };
+    assert!(!is_pinned(root.path(), &m, true, id));
+    assert!(pin_in(root.path(), &m, true, id, "Example", b"\x89PNG")?);
+    assert!(is_pinned(root.path(), &m, true, id));
+    let app = crate::desktop_pin::mac_apps_dir(root.path()).join("Example (studio).app");
+    assert!(app.is_dir());
+    let launch = fs::read_to_string(app.join("Contents/MacOS/launch"))?;
+    assert!(launch.contains("remote test.frostlight.Example --machine id:0123456789abcdef"));
+    assert!(launch.contains("/opt/homebrew/bin"));
+    let apps = crate::desktop_pin::mac_apps_dir(root.path());
+    // An unowned colliding bundle must abort rename without deleting the original pin.
+    let unowned = apps.join("Example (other).app");
+    fs::create_dir_all(&unowned)?;
+    assert!(update_mac_pins_in(&apps, &m, Some("other")).is_err());
+    assert!(app.is_dir());
+    fs::remove_dir_all(&unowned)?;
+    update_mac_pins_in(&apps, &m, Some("desk"))?;
+    assert!(!app.exists());
+    assert!(apps.join("Example (desk).app").is_dir());
+    assert!(!pin_in(root.path(), &m, true, id, "Example", &[])?);
+    assert!(!apps.join("Example (desk).app").exists());
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 pub fn update_pins(m: &Machine, new_host: Option<&str>) -> Result<()> {
     let dir = data().join("applications");
     if !dir.exists() {
@@ -238,6 +317,59 @@ pub fn update_pins(m: &Machine, new_host: Option<&str>) -> Result<()> {
                 fs::remove_file(&path)?;
                 let _ = fs::remove_file(data().join(m.icon(bundle)));
             }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub fn update_pins(m: &Machine, new_host: Option<&str>) -> Result<()> {
+    update_mac_pins_in(&crate::desktop_pin::mac_apps_dir(&data()), m, new_host)
+}
+
+#[cfg(target_os = "macos")]
+fn update_mac_pins_in(dir: &std::path::Path, m: &Machine, new_host: Option<&str>) -> Result<()> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    let prefix = format!("app:{}:", m.id);
+    let entries: Vec<_> = fs::read_dir(dir)?.collect::<std::io::Result<_>>()?;
+    for item in entries {
+        let path = item.path();
+        if !path.extension().is_some_and(|e| e == "app")
+            || !crate::desktop_pin::is_frostlight_mac_app(&path, &prefix)
+        {
+            continue;
+        }
+        let marker = fs::read_to_string(path.join("Contents/Resources/frostlight-pin"))?;
+        let mut lines = marker.lines();
+        let Some(bundle) = lines.next().and_then(|l| l.strip_prefix(&prefix)) else {
+            continue;
+        };
+        let app_name = lines.next().unwrap_or(bundle);
+        if !valid(bundle) {
+            continue;
+        }
+        if let Some(host) = new_host {
+            let icon = fs::read(path.join("Contents/Resources/icon.png")).ok();
+            let mut updated = m.clone();
+            updated.host = host.to_owned();
+            let display = format!("{app_name} ({host})");
+            // Create the renamed app bundle before removing the previous one so a
+            // failure never leaves the user without their existing pin.
+            let created = crate::desktop_pin::write_mac_app(
+                dir,
+                &display,
+                &format!("com.bgub.frostlight.app.{}.{bundle}", updated.id),
+                &format!("app:{}:{bundle}\n{app_name}\n", updated.id),
+                &format!("remote {bundle} --machine {}", updated.selector()),
+                icon.as_deref(),
+            )?;
+            if created != path {
+                fs::remove_dir_all(&path)?;
+            }
+        } else {
+            fs::remove_dir_all(&path)?;
         }
     }
     Ok(())

@@ -42,17 +42,20 @@ struct Process(Child);
 impl Process {
     fn spawn(cmd: &mut Command) -> Result<Self> {
         cmd.stderr(Stdio::null()).process_group(0);
-        let parent = std::process::id();
-        // SAFETY: only async-signal-safe syscalls after fork.
-        unsafe {
-            cmd.pre_exec(move || {
-                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0
-                    || libc::getppid() != parent as i32
-                {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
+        #[cfg(target_os = "linux")]
+        {
+            let parent = std::process::id();
+            // SAFETY: only async-signal-safe syscalls after fork.
+            unsafe {
+                cmd.pre_exec(move || {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0
+                        || libc::getppid() != parent as i32
+                    {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
         }
         Ok(Self(cmd.spawn()?))
     }
@@ -271,11 +274,18 @@ impl Drop for Endpoint {
 }
 
 fn tray() -> Option<Process> {
-    if env::var_os("WAYLAND_DISPLAY").is_none() && env::var_os("DISPLAY").is_none() {
-        return None;
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
     }
-    let exe = env::current_exe().ok()?.with_file_name("frostlight-tray");
-    Process::spawn(Command::new(exe).stdin(Stdio::null()).stdout(Stdio::null())).ok()
+    #[cfg(target_os = "linux")]
+    {
+        if env::var_os("WAYLAND_DISPLAY").is_none() && env::var_os("DISPLAY").is_none() {
+            return None;
+        }
+        let exe = env::current_exe().ok()?.with_file_name("frostlight-tray");
+        Process::spawn(Command::new(exe).stdin(Stdio::null()).stdout(Stdio::null())).ok()
+    }
 }
 
 fn setup_dir(dir: &Path) -> Result<()> {

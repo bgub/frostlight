@@ -148,6 +148,8 @@ def main():
         if "is-active" in ARGS:
             return 3
         return 0 if "start" in ARGS and flag("start-service") else 1
+    if name == "launchctl":
+        return 0 if "kickstart" in ARGS and flag("start-service") else 1
     if name == "frostlight-session":
         if ARGS == ["ensure", "--mirror"]:
             if flag("hold-helper"):

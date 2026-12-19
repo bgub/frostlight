@@ -18,7 +18,8 @@ impl Size {
         let Self(w, h) = self;
         (640..=LIMIT).contains(&w) && (400..=LIMIT).contains(&h) && (w | h) & 1 == 0
     }
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", feature = "mac-client", test))]
+    #[cfg_attr(all(target_os = "macos", feature = "mac-client"), allow(dead_code))]
     pub fn fit(self) -> Option<Self> {
         let Self(w, h) = self;
         if w <= 0 || h <= 0 {

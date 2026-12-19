@@ -9,13 +9,19 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 
 ID = "0123456789abcdef"
 HOST = "studio"
 BUNDLE = "org.example.Pattern"
-BINARY = Path(__file__).resolve().parents[1] / "target/release/frostlight"
+BINARY = Path(
+    os.environ.get(
+        "FROSTLIGHT_TEST_BIN",
+        str(Path(__file__).resolve().parents[1] / "target/release/frostlight"),
+    )
+)
 
 
 def until(check, timeout=5, interval=.04):
@@ -47,8 +53,10 @@ def kill_group(proc):
 
 class Lab:
     def __init__(self, binary=BINARY, host=HOST):
-        self.temp = tempfile.TemporaryDirectory(prefix="fl.")
-        self.root = root = Path(self.temp.name)
+        self.temp = tempfile.TemporaryDirectory(
+            prefix="fl.", dir="/private/tmp" if sys.platform == "darwin" else None
+        )
+        self.root = root = Path(self.temp.name).resolve()
         self.host = host
         self.manager = None
         self.config = root / "config/frostlight"
@@ -61,15 +69,17 @@ class Lab:
         # current_exe() must resolve beside the fake Apple helper.
         self.exe = self.bin / "frostlight"
         shutil.copy2(binary, self.exe)
-        for name in ("ssh", "systemctl", "frostlight-session"):
+        for name in ("ssh", "systemctl", "launchctl", "frostlight-session"):
             (self.bin / name).symlink_to(Path(__file__).resolve().with_name("manager_fake.py"))
-        (self.bin / "timeout").symlink_to("/usr/bin/timeout")
+        if Path("/usr/bin/timeout").exists():
+            (self.bin / "timeout").symlink_to("/usr/bin/timeout")
+        video_driver = "dummy" if sys.platform == "darwin" else "offscreen"
         self.env = dict(
             HOME=str(root), TMPDIR=str(root), PATH=str(self.bin),
             XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root / "data"),
             XDG_RUNTIME_DIR=str(self.runtime), XDG_CACHE_HOME=str(root / "cache"),
             XDG_STATE_HOME=str(root / "state"), DBUS_SESSION_BUS_ADDRESS=f"unix:path={root}/no-bus",
-            SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy",
+            SDL_VIDEO_DRIVER=video_driver, SDL_AUDIO_DRIVER="dummy",
             SDL_RENDER_DRIVER="software", FROSTLIGHT_DECODER="software",
         )
         (root / "title").write_text("Synthetic")
@@ -226,7 +236,8 @@ class Lab:
                 kill_group(proc)
         if expect_error and proc.returncode:
             return log
-        if expect_error or proc.returncode or first is None or b"via offscreen /" not in log:
+        expected_driver = b"via dummy /" if sys.platform == "darwin" else b"via offscreen /"
+        if expect_error or proc.returncode or first is None or expected_driver not in log:
             raise AssertionError(log)
         return first
 

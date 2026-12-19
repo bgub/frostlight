@@ -33,6 +33,7 @@ pub struct Header {
 }
 impl Header {
     #[cfg(any(target_os = "macos", test))]
+    #[cfg_attr(all(target_os = "macos", feature = "mac-client"), allow(dead_code))]
     pub fn bytes(self) -> [u8; HEADER] {
         let mut b = [0; HEADER];
         b[..4].copy_from_slice(&self.kind);
@@ -45,7 +46,8 @@ impl Header {
         b[40..44].copy_from_slice(&self.wait_us.to_be_bytes());
         b
     }
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", feature = "mac-client", test))]
+    #[cfg_attr(all(target_os = "macos", feature = "mac-client"), allow(dead_code))]
     pub fn read(r: &mut impl Read) -> Result<Self> {
         let mut b = [0; HEADER];
         r.read_exact(&mut b)?;
@@ -126,6 +128,7 @@ impl Assembly {
         Ok(std::mem::take(self).bytes)
     }
     #[cfg(any(target_os = "macos", test))]
+    #[cfg_attr(all(target_os = "macos", feature = "mac-client"), allow(dead_code))]
     pub fn cancel(&mut self, id: u64) -> Result<()> {
         ensure!(self.first.is_some_and(|h| h.id == id), "Unknown transfer");
         *self = Self::default();

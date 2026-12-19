@@ -1,6 +1,6 @@
 // Per-session counters live in the user's runtime directory. No window names,
 // content or input events are recorded. The launcher ignores stale samples.
-use std::{env, fs, os::unix::fs::DirBuilderExt, path::PathBuf, time::Instant};
+use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf, time::Instant};
 
 pub struct Metrics {
     path: PathBuf,
@@ -10,7 +10,8 @@ pub struct Metrics {
 }
 impl Metrics {
     pub fn new(machine: &str) -> Option<Self> {
-        let dir = PathBuf::from(env::var_os("XDG_RUNTIME_DIR")?)
+        let dir = crate::settings::runtime_dir()
+            .ok()?
             .join("frostlight")
             .join(machine);
         // The manager shares this runtime directory. A direct viewer may

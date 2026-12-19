@@ -1,3 +1,4 @@
+#![cfg_attr(all(target_os = "macos", feature = "mac-client"), allow(dead_code))]
 // Optional SSH-bootstrapped QUIC transport for FROST2 sessions.
 //
 // SSH authenticates the peer, launches the Mac worker and exchanges an
@@ -9,19 +10,19 @@
 use crate::protocol::wire::{AUDIO, CHUNK, CURSOR, HEADER};
 #[cfg(any(target_os = "macos", test))]
 use crate::protocol::wire::{CLIP, DRAG, VIDEO};
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", feature = "mac-client", test))]
 use anyhow::{Context, anyhow, bail};
 use anyhow::{Result, ensure};
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", feature = "mac-client", test))]
 use quinn::{ClientConfig, crypto::rustls::QuicClientConfig};
 use quinn::{Endpoint, TransportConfig, congestion::CubicConfig};
 #[cfg(any(target_os = "macos", test))]
 use quinn::{ServerConfig, crypto::rustls::QuicServerConfig};
-#[cfg(all(target_os = "macos", not(test)))]
+#[cfg(all(target_os = "macos", not(feature = "mac-client"), not(test)))]
 use rustls::pki_types::CertificateDer;
 #[cfg(any(target_os = "macos", test))]
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", feature = "mac-client", test))]
 use rustls::{
     DigitallySignedStruct, SignatureScheme,
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
@@ -46,7 +47,7 @@ use tokio::{
 const MAX_CONTROL_FRAME: usize = 64 * 1024;
 #[cfg(target_os = "macos")]
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", feature = "mac-client", test))]
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(2500);
 
 // Stream kinds sent as a 1-byte header on host -> viewer uni-streams.
@@ -95,14 +96,14 @@ fn make_transport() -> Result<Arc<TransportConfig>> {
     Ok(Arc::new(transport))
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", feature = "mac-client", test))]
 #[derive(Debug)]
 struct PinnedCertVerifier {
     expected_sha256: String,
     provider: Arc<rustls::crypto::CryptoProvider>,
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", feature = "mac-client", test))]
 impl ServerCertVerifier for PinnedCertVerifier {
     fn verify_server_cert(
         &self,
@@ -215,7 +216,7 @@ fn ssh_server_ip() -> Option<IpAddr> {
     ip.parse::<IpAddr>().ok().filter(|a| !a.is_unspecified())
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", feature = "mac-client", test))]
 fn parse_bootstrap(line: &str) -> Option<(SocketAddr, String)> {
     let rest = line.strip_prefix("QUIC1 ")?.trim_end_matches(['\r', '\n']);
     let mut parts = rest.split(' ');
@@ -530,7 +531,7 @@ where
     Ok(ServeOutcome::Done)
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", feature = "mac-client", test))]
 pub enum ConnectOutcome {
     /// Connected over QUIC; read/write FROST2 on the returned local socketpair.
     Quic(StdUnixStream),
@@ -540,7 +541,7 @@ pub enum ConnectOutcome {
     NonQuic(String, StdUnixStream),
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", feature = "mac-client", test))]
 fn read_line_unbuffered(sock: &mut StdUnixStream) -> io::Result<String> {
     let mut bytes = Vec::with_capacity(128);
     let mut b = [0u8; 1];
@@ -561,7 +562,7 @@ fn read_line_unbuffered(sock: &mut StdUnixStream) -> io::Result<String> {
 /// Linux viewer side: read the `QUIC1` bootstrap line from `ssh_sock`, connect
 /// directly over QUIC with exact SHA-256 certificate pinning, and return a
 /// local `UnixStream` speaking standard FROST2 to `view()`.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", feature = "mac-client", test))]
 pub fn connect(mut ssh_sock: StdUnixStream) -> Result<ConnectOutcome> {
     let prev_timeout = ssh_sock.read_timeout().ok().flatten();
     let _ = ssh_sock.set_read_timeout(Some(Duration::from_secs(10)));
@@ -633,7 +634,7 @@ pub fn connect(mut ssh_sock: StdUnixStream) -> Result<ConnectOutcome> {
     Ok(ConnectOutcome::Quic(viewer_sock))
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", feature = "mac-client", test))]
 async fn run_client_bridge(
     endpoint: Endpoint,
     conn: quinn::Connection,

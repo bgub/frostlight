@@ -1,0 +1,288 @@
+#!/usr/bin/env python3
+"""Build and install the macOS Frostlight client (viewer, manager and GPUI launcher)."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+VIEWER, CLIENT_BIN, LAUNCHER = "frostlight", "frostlight-client", "frostlight-launcher"
+RECEIPT_VERSION = 1
+
+
+def check_dependencies():
+    if not shutil.which("cmake"):
+        sys.exit("Missing build tool: cmake. Install client dependencies with: brew install cmake pkg-config sdl3 ffmpeg cairo opus")
+    missing = []
+    for pkg in ("sdl3", "libavcodec", "libavutil", "cairo", "opus"):
+        args = ["pkg-config", "--exists"]
+        if pkg == "sdl3":
+            args.append("--atleast-version=3.2.0")
+        args.append(pkg)
+        try:
+            result = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            sys.exit("Install pkg-config and client dependencies: brew install cmake pkg-config sdl3 ffmpeg cairo opus")
+        if result.returncode != 0:
+            missing.append(pkg)
+    if missing:
+        sys.exit(
+            "Missing native client dependencies: "
+            + ", ".join(missing)
+            + ". Install them with: brew install cmake pkg-config sdl3 ffmpeg cairo opus"
+        )
+
+
+def build():
+    target = Path(os.getenv("CARGO_TARGET_DIR", "target")).resolve()
+    profile = "full" if Path("apple-session/Cargo.toml").exists() else "core"
+    env = dict(
+        os.environ,
+        SDL_VIDEO_DRIVER="dummy",
+        SDL_AUDIO_DRIVER="dummy",
+        SDL_RENDER_DRIVER="software",
+    )
+    env.setdefault("CARGO_BUILD_JOBS", "2")
+    programs = {}
+    client_out = target / f"mac-client-{profile}"
+    for command in ("test", "build"):
+        subprocess.run(
+            [
+                "cargo",
+                command,
+                "--locked",
+                "--release",
+                "--features",
+                "mac-client",
+                "--bin",
+                CLIENT_BIN,
+                "--target-dir",
+                client_out,
+            ],
+            env=env,
+            check=True,
+        )
+    programs[VIEWER] = client_out / "release" / CLIENT_BIN
+
+    launcher_base = Path(os.getenv("FROSTLIGHT_LAUNCHER_TARGET_DIR", target)).resolve()
+    launcher_out = launcher_base / f"mac-launcher-{profile}"
+    for command in ("test", "build"):
+        subprocess.run(
+            [
+                "cargo",
+                command,
+                "--locked",
+                "--release",
+                "--manifest-path",
+                "launcher/Cargo.toml",
+                "--target-dir",
+                launcher_out,
+            ],
+            env=env,
+            check=True,
+        )
+    programs[LAUNCHER] = launcher_out / "release" / LAUNCHER
+    return programs
+
+
+def validate(programs, stage):
+    compile(Path("packaging/doctor").read_bytes(), "packaging/doctor", "exec")
+    env = {"HOME": str(stage)}
+    expected = b"full" if Path("apple-session/Cargo.toml").exists() else b"core"
+    for name in (VIEWER, LAUNCHER):
+        try:
+            result = subprocess.check_output([programs[name], "--build-profile"], env=env, timeout=10)
+        except (OSError, subprocess.SubprocessError) as error:
+            sys.exit(f"Cannot load {name}: {error}. Check Homebrew runtime libraries.")
+        if result.strip() != expected:
+            sys.exit(f"Expected a {expected.decode()} build of {name}.")
+    subprocess.run([programs[VIEWER], "--test"], env=env, check=True)
+
+
+def sha256_file(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def is_frostlight_wrapper(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or info.st_size > 65536:
+        return False
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return 'lib="$HOME/.local/lib/frostlight"' in text and "frostlight-launcher" in text
+
+
+def load_receipt(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        sys.exit(f"Invalid install receipt: {path}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        sys.exit(f"Invalid install receipt: {path}")
+    if data.get("version") != RECEIPT_VERSION or not isinstance(data.get("files"), dict):
+        sys.exit(f"Invalid install receipt: {path}")
+    return data
+
+
+def ensure_owned_or_absent(path, receipt, key):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(info.st_mode):
+        sys.exit(f"Refusing to overwrite non-regular file: {path}")
+    if receipt is not None:
+        recorded = receipt["files"].get(key)
+        if recorded and recorded == sha256_file(path):
+            return
+    if receipt is None and key == "bin/frostlight" and is_frostlight_wrapper(path):
+        return
+    if receipt is not None and key in receipt["files"]:
+        sys.exit(f"Refusing to overwrite modified file not matching receipt: {path}")
+    sys.exit(f"Refusing to overwrite unrelated file: {path}")
+
+
+def install_file(src, dst, mode):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=dst.parent, prefix=f".{dst.name}.", delete=False) as tmp:
+        tmp_path = Path(tmp.name)
+    try:
+        shutil.copyfile(src, tmp_path)
+        os.chmod(tmp_path, mode)
+        tmp_path.replace(dst)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def stop_manager(lib_dir):
+    old_viewer = lib_dir / VIEWER
+    if old_viewer.is_file():
+        try:
+            subprocess.run(
+                [old_viewer, "manager", "stop"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def install(programs):
+    home = Path(os.environ["HOME"])
+    bin_dir = home / ".local/bin"
+    lib_dir = home / ".local/lib/frostlight"
+    receipt_path = lib_dir / ".install.json"
+    receipt = load_receipt(receipt_path)
+
+    targets = [
+        ("lib/frostlight", programs[VIEWER], lib_dir / VIEWER),
+        ("lib/frostlight-launcher", programs[LAUNCHER], lib_dir / LAUNCHER),
+        ("lib/doctor", Path("packaging/doctor"), lib_dir / "doctor"),
+        ("bin/frostlight", Path("frostlight-launch"), bin_dir / "frostlight"),
+    ]
+    for key, _, dst in targets:
+        ensure_owned_or_absent(dst, receipt, key)
+
+    stop_manager(lib_dir)
+
+    recorded = {}
+    for key, src, dst in targets:
+        install_file(src, dst, 0o755)
+        recorded[key] = sha256_file(dst)
+
+    payload = json.dumps({"version": RECEIPT_VERSION, "files": recorded}, indent=2) + "\n"
+    with tempfile.NamedTemporaryFile(
+        dir=lib_dir, prefix=".install.json.", mode="w", encoding="utf-8", delete=False
+    ) as tmp:
+        tmp.write(payload)
+        tmp_path = Path(tmp.name)
+    os.chmod(tmp_path, 0o600)
+    tmp_path.replace(receipt_path)
+
+
+def uninstall():
+    home = Path(os.environ["HOME"])
+    bin_file = home / ".local/bin/frostlight"
+    lib_dir = home / ".local/lib/frostlight"
+    receipt_path = lib_dir / ".install.json"
+    receipt = load_receipt(receipt_path)
+    if receipt is None and (bin_file.exists() or bin_file.is_symlink()):
+        if not is_frostlight_wrapper(bin_file):
+            sys.exit(f"Refusing to remove unowned file without receipt: {bin_file}")
+
+    stop_manager(lib_dir)
+
+    targets = [
+        ("bin/frostlight", bin_file),
+        ("lib/frostlight", lib_dir / VIEWER),
+        ("lib/frostlight-launcher", lib_dir / LAUNCHER),
+        ("lib/doctor", lib_dir / "doctor"),
+    ]
+    for key, dst in targets:
+        try:
+            info = dst.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            sys.exit(f"Refusing to remove non-regular file: {dst}")
+        if receipt is not None:
+            expected = receipt["files"].get(key)
+            if not expected or expected != sha256_file(dst):
+                sys.exit(f"Refusing to remove modified file: {dst}")
+        elif key == "bin/frostlight" and not is_frostlight_wrapper(dst):
+            sys.exit(f"Refusing to remove unowned file: {dst}")
+
+    for _, dst in targets:
+        dst.unlink(missing_ok=True)
+    receipt_path.unlink(missing_ok=True)
+    try:
+        lib_dir.rmdir()
+    except OSError:
+        pass
+    print("Removed ~/.local/bin/frostlight and ~/.local/lib/frostlight.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--uninstall", action="store_true")
+    args = parser.parse_args()
+    if not os.path.isabs(os.getenv("HOME", "")):
+        sys.exit("Set HOME to your absolute home directory.")
+    if sys.platform != "darwin":
+        sys.exit("Run this installer on macOS.")
+    os.chdir(Path(__file__).resolve().parent)
+    if args.uninstall:
+        uninstall()
+        return
+    check_dependencies()
+    with tempfile.TemporaryDirectory() as tmp:
+        programs = build()
+        validate(programs, Path(tmp))
+        install(programs)
+    print("Installed ~/.local/bin/frostlight. Run frostlight doctor SSH_ALIAS or frostlight launcher.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as error:
+        sys.exit(error.returncode)
+    except OSError as error:
+        sys.exit(str(error))

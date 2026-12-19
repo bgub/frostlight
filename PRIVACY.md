@@ -1,7 +1,7 @@
 # Privacy in the source alpha
 
-Frostlight connects your Linux desktop to the logged-in Mac over SSH.
-Anyone using that login can see or affect shared state. Start with a
+Frostlight connects your Linux desktop or client Mac to the logged-in host Mac
+over SSH. Anyone using that login can see or affect shared state. Start with a
 non-sensitive app and check both displays. See [Security](SECURITY.md)
 for permissions, trust assumptions and incident response.
 
@@ -24,40 +24,46 @@ for permissions, trust assumptions and incident response.
 
 ## Local records
 
-The launcher reads SSH aliases from the user's SSH configuration. Linux
-keeps machine destinations, settings and favorites under the XDG config
-directory in `frostlight/`. Pinned launchers and icons persist under the
-XDG data directory. Ordinary app windows can save geometry by machine and
-bundle under `frostlight/windows` in the XDG cache. Private sessions skip
-that geometry cache. The manager briefly caches discovery results in
-memory and may remain connected after viewers close.
+The launcher reads SSH aliases from the user's SSH configuration. Clients
+keep machine destinations, settings and favorites under the XDG config
+directory (`~/.config/frostlight/` by default). Pinned launchers and icons
+persist under the XDG data directory on Linux, or as `.app` bundles under
+`~/Applications/Frostlight Apps` on macOS. Ordinary app windows can save
+geometry by machine and bundle under `frostlight/windows` in the XDG cache.
+Private sessions skip that geometry cache. When running, the manager briefly
+caches discovery results in memory and may remain connected after viewers
+close (on macOS, it runs only when started explicitly or via an opt-in
+`launchd` agent).
 
-Stream counters live under `$XDG_RUNTIME_DIR/frostlight` and normally
-disappear on exit. The viewer wrapper can write `frostlight.log` in the
-runtime directory or `~/.cache`, and show errors in desktop notifications.
-The system journal, macOS logs, shell history, window titles, desktop
-shortcuts and tray can disclose destinations, activity or errors. Privacy
-mode does not erase these records. Check diagnostics locally before sharing.
+Stream counters live under `$XDG_RUNTIME_DIR/frostlight` on Linux (or the
+user's private macOS temporary/cache runtime directory) and normally disappear
+on exit. The viewer wrapper can write `frostlight.log` in the runtime directory
+or `~/.cache`, and show errors in desktop notifications. The system journal,
+macOS logs, shell history, window titles, desktop shortcuts, Spotlight indexing
+of pinned `.app` bundles, and tray can disclose destinations, activity or
+errors. Privacy mode does not erase these records. Check diagnostics locally
+before sharing.
 
 ## Clipboard and files
 
-With transfers enabled, a paste can read Wayland text, a PNG or the
-contents of files named by clipboard URIs. A drop can send files and
-paste into the active Mac target. A copy gesture briefly watches the Mac
-pasteboard for changes (up to about 875 ms). Another app can write during
-that interval. The Mac skips several concealed or transient types, but
-sensitive contents can still cross. Dragging files out can also replace
-the Linux clipboard. There is no continuous clipboard sync.
+With transfers enabled, a paste can read Wayland clipboard entries on Linux or
+`NSPasteboard` entries on macOS (UTF-8 text, PNG/TIFF images or local regular
+files). A drop can send files and paste into the active host Mac target. A copy
+gesture briefly watches the host Mac pasteboard for changes (up to about
+875 ms). Another app can write during that interval. Both macOS pasteboard
+readers skip concealed, transient and auto-generated pasteboard types, but
+sensitive contents can still cross. Dragging files out can also replace the
+client clipboard. There is no continuous clipboard sync.
 
 Transfers accept up to 64 regular files and 64 MiB per payload including
-framing. Files are staged by basename in fresh directories. The Linux
-viewer checks a 256 MiB spool budget under `$XDG_RUNTIME_DIR/frostlight-transfers`
-and sweeps marked batches at least an hour old on a later incoming file
-transfer. Successful Mac imports remain under `frostlight/` in the user's
-temporary directory without a Frostlight expiry timer. Neither endpoint
-guarantees deletion on disconnect. Save wanted files elsewhere. When done,
-review staged copies and clipboard history on both devices. Other apps,
-clipboard managers and OS sync can keep copies independently.
+framing. Files are staged by basename in fresh directories. The client viewer
+checks a 256 MiB spool budget under `<runtime-dir>/frostlight-transfers` and
+sweeps marked batches at least an hour old on a later incoming file transfer.
+Successful host Mac imports remain under `frostlight/` in the user's temporary
+directory without a Frostlight expiry timer. Neither endpoint guarantees
+deletion on disconnect. Save wanted files elsewhere. When done, review staged
+copies and clipboard history on both devices. Other apps, clipboard managers
+and OS sync can keep copies independently.
 
 ## Sign-in and lock
 
