@@ -41,7 +41,7 @@ impl Theme {
     }
 }
 fn symbol(path: &str, color: u32, size: f32) -> impl IntoElement {
-    // GPUI 0.2 rasterizes SVGs in RGBA but the Linux atlas reads BGRA.
+    // GPUI 0.2 rasterizes SVGs in RGBA while its polychrome atlas reads BGRA.
     let color = (color & 0xff00) | ((color & 255) << 16) | (color >> 16);
     let svg = format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 24 24"><path d="{path}" fill="none" stroke="#{color:06x}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>"##
@@ -93,9 +93,8 @@ pub fn stats(id: &str) -> String {
     let mut sessions = 0;
     let mut fps = 0.;
     let mut mbps = 0.;
-    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(std::path::PathBuf::from)
-        .filter(|p| p.is_absolute())
+    if let Some(dir) = settings::runtime_dir()
+        .ok()
         .and_then(|p| fs::read_dir(p.join("frostlight").join(id)).ok())
     {
         for item in dir.flatten() {
@@ -206,7 +205,7 @@ impl Palette {
             let pinned = if r.action.main_display() {
                 desktop_pin::pinned(&settings::data(), m)
             } else {
-                remote::entry(&settings::data(), m, m.id == self.saved.default, &r.bundle).is_file()
+                remote::is_pinned(&settings::data(), m, m.id == self.saved.default, &r.bundle)
             };
             pane = pane.child(text(desc, t.sub, 13.).max_w_full()).child(
                 line()

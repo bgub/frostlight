@@ -92,7 +92,11 @@ impl Master {
             .tempdir_in(root)?;
         let path = dir.path().join("s");
         // OpenSSH publishes ControlPath via a temporary random suffix.
-        ensure!(path.as_os_str().len() + 17 < 108, "ControlPath too long");
+        let sun_path_limit = if cfg!(target_os = "macos") { 104 } else { 108 };
+        ensure!(
+            path.as_os_str().len() + 17 < sun_path_limit,
+            "ControlPath too long"
+        );
         let (mut socket, remote) = UnixStream::pair()?;
         socket.set_read_timeout(Some(Duration::from_millis(150)))?;
         socket.set_write_timeout(Some(SECOND))?;

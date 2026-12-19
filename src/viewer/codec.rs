@@ -57,6 +57,7 @@ impl Drop for Packet {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn avd_available(root: &std::path::Path) -> bool {
     std::fs::read_dir(root)
         .into_iter()
@@ -67,6 +68,14 @@ fn avd_available(root: &std::path::Path) -> bool {
                 && std::fs::read_to_string(entry.path().join("name"))
                     .is_ok_and(|s| s.trim() == "avd")
         })
+}
+
+fn hw_backend_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "VideoToolbox"
+    } else {
+        "VAAPI"
+    }
 }
 
 // Annex B escaping prevents a start code inside a payload. An IDR without
@@ -104,12 +113,21 @@ impl Drop for Decoder {
 }
 impl Decoder {
     pub fn new() -> Result<Self> {
-        let vaapi = match std::env::var("FROSTLIGHT_DECODER").as_deref() {
+        let hw = match std::env::var("FROSTLIGHT_DECODER").as_deref() {
             Ok("software") => false,
-            Ok("vaapi") => true,
-            _ => avd_available(std::path::Path::new("/sys/class/video4linux")),
+            Ok("vaapi" | "videotoolbox" | "hw") => true,
+            _ => {
+                #[cfg(target_os = "macos")]
+                {
+                    true
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    avd_available(std::path::Path::new("/sys/class/video4linux"))
+                }
+            }
         };
-        Self::open(vaapi)
+        Self::open(hw)
     }
     fn open(vaapi: bool) -> Result<Self> {
         ensure!(
@@ -118,7 +136,7 @@ impl Decoder {
         );
         let ctx = unsafe { frostlight_decoder(vaapi) };
         if ctx.is_null() && vaapi {
-            eprintln!("VAAPI unavailable, using software H.264");
+            eprintln!("{} unavailable, using software H.264", hw_backend_name());
             return Self::open(false);
         }
         ensure!(
@@ -155,7 +173,8 @@ impl Decoder {
                 Ok(frame) => return Ok(frame),
                 Err(err) => {
                     eprintln!(
-                        "VAAPI: {err}. Restoring {} packets in software",
+                        "{}: {err}. Restoring {} packets in software",
+                        hw_backend_name(),
                         self.history.len()
                     );
                     self.recover()?;
@@ -189,7 +208,12 @@ impl Decoder {
         ensure!(!packet.0.is_null(), "retaining compressed reference");
         if self.reported != Some(frame.size) {
             self.reported = Some(frame.size);
-            eprintln!("H.264 VAAPI decoded {}x{}", frame.size.0, frame.size.1);
+            eprintln!(
+                "H.264 {} decoded {}x{}",
+                hw_backend_name(),
+                frame.size.0,
+                frame.size.1
+            );
         }
         self.history.push(packet);
         self.bytes += len;

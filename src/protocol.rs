@@ -18,7 +18,7 @@ impl Size {
         let Self(w, h) = self;
         (640..=LIMIT).contains(&w) && (400..=LIMIT).contains(&h) && (w | h) & 1 == 0
     }
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(frostlight_client, test))]
     pub fn fit(self) -> Option<Self> {
         let Self(w, h) = self;
         if w <= 0 || h <= 0 {

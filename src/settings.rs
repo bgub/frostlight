@@ -23,6 +23,35 @@ pub fn data() -> PathBuf {
 pub fn config() -> PathBuf {
     xdg_home("XDG_CONFIG_HOME", ".config").join("frostlight/settings.json")
 }
+pub fn runtime_dir() -> Result<PathBuf> {
+    if let Some(raw) = env::var_os("XDG_RUNTIME_DIR") {
+        let root = PathBuf::from(raw);
+        if root.is_absolute() {
+            return Ok(root);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        let uid = unsafe { libc::geteuid() };
+        let root = PathBuf::from(format!("/private/tmp/frostlight-run-{uid}"));
+        if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&root)
+            && e.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err(e.into());
+        }
+        let m = root.symlink_metadata()?;
+        ensure!(
+            m.is_dir() && m.uid() == uid && m.mode() & 0o077 == 0,
+            "Unsafe Frostlight runtime directory"
+        );
+        Ok(root)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        anyhow::bail!("Missing XDG_RUNTIME_DIR")
+    }
+}
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(default)]
 pub struct Settings {
@@ -180,6 +209,7 @@ impl Machine {
     pub fn pin_id(&self, bundle: &str) -> String {
         format!("beam-mac-{}-{bundle}", self.id)
     }
+    #[allow(dead_code)]
     pub fn icon(&self, bundle: &str) -> PathBuf {
         PathBuf::from(format!("frostlight/icons/{}-{bundle}.png", self.id))
     }

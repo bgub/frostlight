@@ -6,10 +6,23 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import sys
 import time
 import unittest
 
 from manager_fixture import BUNDLE, ID, Lab, until
+
+
+def pid_alive(pid):
+    if sys.platform.startswith("linux"):
+        return Path(f"/proc/{pid}").exists()
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
 
 PROFILE = os.environ.get(
     "FROSTLIGHT_TEST_PROFILE",
@@ -84,7 +97,7 @@ class Connections(unittest.TestCase):
         lab.stop()
         self.assertFalse(lab.sock.exists())
         for event in lab.events("ssh"):
-            self.assertFalse(Path(f"/proc/{event['pid']}").exists(), event)
+            self.assertFalse(pid_alive(event["pid"]), event)
         for event in self.masters():
             self.assertFalse(Path(event["path"]).exists())
 
@@ -191,7 +204,7 @@ class Connections(unittest.TestCase):
         self.assertEqual(self.streams()[0]["path"], "none")
         until(lambda: len(self.masters()) >= 2, 10)
         lab.wait_state("connected")
-        self.assertFalse(Path(f"/proc/{old['pid']}").exists())
+        self.assertFalse(pid_alive(old["pid"]))
         self.assertIn("Synthetic", lab.cli("list").stdout)
 
     def test_bad_heartbeat(self):
@@ -255,13 +268,16 @@ class Connections(unittest.TestCase):
 
     def test_no_service(self):
         lab = self.lab
+        if sys.platform == "darwin":
+            lab.env["FROSTLIGHT_MANAGER"] = "0"
         lab.cli("manager", "status", "--json", check=False)
         lab.cli("manager", "stop", check=False)
         self.assertFalse(lab.events("systemctl"))
         self.assertFalse(lab.events("ssh"))
         self.assertIn("Synthetic", lab.cli("list").stdout)
-        self.assertIn(["--user", "start", "--no-block", "frostlight-manager.service"],
-                      [row["args"] for row in lab.events("systemctl")])
+        if sys.platform.startswith("linux"):
+            self.assertIn(["--user", "start", "--no-block", "frostlight-manager.service"],
+                          [row["args"] for row in lab.events("systemctl")])
         lab.launch()
         self.assertFalse(lab.sock.exists())
         self.assertEqual(self.streams()[0]["path"], "none")
@@ -270,13 +286,16 @@ class Connections(unittest.TestCase):
         lab = self.lab
         for helper in ("systemctl", "frostlight-session"):
             (lab.bin / helper).unlink()
+        if sys.platform == "darwin":
+            lab.env["FROSTLIGHT_MANAGER"] = "0"
         lab.env.update(SDL_AUDIO_DRIVER="missing", SDL_RENDER_DRIVER="missing",
                        XDG_CURRENT_DESKTOP="GNOME")
+        expected_driver = "via dummy / software" if sys.platform == "darwin" else "via offscreen / software"
         for runtime in (True, False):
             if not runtime:
                 del lab.env["XDG_RUNTIME_DIR"]
             result = lab.cli("remote", BUNDLE)
-            self.assertIn("via offscreen / software", result.stderr)
+            self.assertIn(expected_driver, result.stderr)
             self.assertIn("Audio unavailable", result.stderr)
             self.assertIn("First frame presented", result.stderr)
             self.assertIn("Synthetic", lab.cli("list").stdout)
@@ -332,6 +351,15 @@ class Connections(unittest.TestCase):
 
     def test_lazy_start(self):
         lab = self.lab
+        if sys.platform == "darwin":
+            try:
+                self.assertIn("Synthetic", lab.cli("list").stdout)
+                self.assertTrue(lab.sock.is_socket())
+                self.assertIn("Synthetic", lab.cli("list").stdout)
+                self.assertTrue(lab.events("resident", op="targets"))
+            finally:
+                lab.cli("manager", "stop", check=False)
+            return
         (lab.root / "start-service").touch()
         # Simulate systemd accepting the request, keeping the child under test supervision.
         with ThreadPoolExecutor(max_workers=1) as pool:
@@ -433,7 +461,7 @@ class Connections(unittest.TestCase):
             helper, = until(self.helpers)
             lab.stop()
             self.assertIn(b"Error", launch.result())
-        self.assertFalse(Path(f"/proc/{helper['pid']}").exists())
+        self.assertFalse(pid_alive(helper["pid"]))
         self.assertEqual(len(self.helpers()), 1)
         self.assertFalse(self.streams())
 

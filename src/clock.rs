@@ -5,11 +5,13 @@ pub(crate) fn boottime() -> Duration {
         tv_sec: 0,
         tv_nsec: 0,
     };
-    // Linux CLOCK_BOOTTIME includes time spent suspended.
-    assert_eq!(
-        unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut t) },
-        0
-    );
+    // Both Linux CLOCK_BOOTTIME and macOS CLOCK_MONOTONIC_RAW include time
+    // spent suspended, whereas Instant excludes suspend on both platforms.
+    #[cfg(target_os = "linux")]
+    let clock = libc::CLOCK_BOOTTIME;
+    #[cfg(target_os = "macos")]
+    let clock = libc::CLOCK_MONOTONIC_RAW;
+    assert_eq!(unsafe { libc::clock_gettime(clock, &mut t) }, 0);
     Duration::new(t.tv_sec as _, t.tv_nsec as _)
 }
 

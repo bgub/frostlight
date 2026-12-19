@@ -127,12 +127,15 @@ mod tests {
         assert_eq!(fs::read_dir(private.path())?.count(), 0);
         let apps = dir.path().join("applications");
         let file = apps.join("frostlight-mirror-1234567890abcdef-org.example.App.desktop");
+        #[cfg(target_os = "linux")]
         assert!(
             std::process::Command::new("desktop-file-validate")
-                .arg(file)
+                .arg(&file)
                 .status()?
                 .success()
         );
+        #[cfg(not(target_os = "linux"))]
+        assert!(file.is_file());
         fs::write(apps.join("beam-remote-org.example.App.desktop"), "")?;
         assert_eq!(
             window.install(dir.path(), &m, true)?,

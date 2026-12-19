@@ -488,10 +488,14 @@ mod tests {
     #[test]
     fn offscreen_session() -> Result<()> {
         // Never open a visible window or connect to a real user session in tests.
+        #[cfg(target_os = "macos")]
+        let video_driver = c"dummy";
+        #[cfg(not(target_os = "macos"))]
+        let video_driver = c"offscreen";
         unsafe {
             SDL_SetHintWithPriority(
                 SDL_HINT_VIDEO_DRIVER,
-                c"offscreen".as_ptr(),
+                video_driver.as_ptr(),
                 SDL_HINT_OVERRIDE,
             );
             SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, c"dummy".as_ptr(), SDL_HINT_OVERRIDE);

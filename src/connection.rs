@@ -1,9 +1,61 @@
 use crate::settings::{Machine, valid};
 use anyhow::{Result, bail, ensure};
 use std::{
+    io::Read,
     path::Path,
-    process::{Command, Stdio},
+    process::{Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
+
+fn run_with_timeout(
+    mut command: Command,
+    inherit_stderr: bool,
+    timeout: Duration,
+) -> Result<Option<Output>> {
+    command.stdin(Stdio::null()).stdout(Stdio::piped());
+    if inherit_stderr {
+        command.stderr(Stdio::inherit());
+    } else {
+        command.stderr(Stdio::piped());
+    }
+    let mut child = command.spawn()?;
+    let mut out_pipe = child.stdout.take().unwrap();
+    let err_pipe = child.stderr.take();
+    let out_reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = out_pipe.read_to_end(&mut buf);
+        buf
+    });
+    let err_reader = err_pipe.map(|mut pipe| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let stdout = out_reader.join().unwrap_or_default();
+    let stderr = err_reader
+        .map(|h| h.join().unwrap_or_default())
+        .unwrap_or_default();
+    Ok(status.map(|status| Output {
+        status,
+        stdout,
+        stderr,
+    }))
+}
 
 #[path = "manager/client.rs"]
 pub(crate) mod client;
@@ -73,24 +125,16 @@ impl Machine {
             return reply;
         }
         let ssh = self.ssh(request)?;
-        let mut command = Command::new("timeout");
-        command
-            .args(["-k", "2", "15"])
-            .arg(ssh.get_program())
-            .args(ssh.get_args())
-            .stdin(Stdio::null());
         // The CLI shows SSH diagnostics directly. The launcher needs one line.
+        let out = run_with_timeout(ssh, request == "targets", Duration::from_secs(15))?;
+        let Some(out) = out else {
+            bail!("Mac did not respond within 15 seconds");
+        };
         if request == "targets" {
-            let out = command.stderr(Stdio::inherit()).output()?;
             ensure!(out.status.success(), "Could not list Mac windows");
             std::str::from_utf8(&out.stdout)?;
             return query_reply(out.stdout);
         }
-        let out = command.output()?;
-        ensure!(
-            out.status.code() != Some(124),
-            "Mac did not respond within 15 seconds"
-        );
         ensure!(
             out.status.success(),
             "{}",

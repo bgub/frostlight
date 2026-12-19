@@ -1,10 +1,17 @@
-# Linux compatibility
+# Client compatibility
 
-Frostlight targets native Wayland. Check your [distribution's build
-dependencies](install.md) and use a matching Mac host. A working setup needs
-SDL 3.2+ with Wayland support, FFmpeg’s native `h264` decoder and a trusted
-SSH destination. The GPUI palette uses Vulkan. The SDL picker can select
-an open Mac window without the palette.
+Frostlight supports native Linux Wayland and macOS clients against a matching
+Mac host. Check your [platform's build dependencies](install.md). A working
+setup needs SDL 3.2+, FFmpeg’s native `h264` decoder and a trusted SSH
+destination. The GPUI palette uses Vulkan on Linux and Metal on macOS. The SDL
+picker can select an open Mac window without the palette.
+
+**macOS client.** Uses VideoToolbox hardware H.264 decoding by default
+(`FROSTLIGHT_DECODER=software` forces software decode), native `NSPasteboard`
+for text/PNG/file transfers, and `~/Applications/Frostlight Apps` for pinned
+shortcuts. System-reserved Command shortcuts (`Cmd+Tab`, `Cmd+Space`, `Cmd+H`,
+`Cmd+M`, `Cmd+Q`, `Cmd+\``) are forwarded during fullscreen or shortcut capture
+when the client process has macOS Accessibility permission.
 
 **Fedora 44.** The stock `libavcodec-free` build with OpenH264 alone failed
 Frostlight’s `--test`. It buffered the first frame and lost BT.709 metadata.

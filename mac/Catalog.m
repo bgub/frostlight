@@ -232,6 +232,7 @@ static NSString *windowRow(SCWindow *w) {
 static void runApplication(void (^start)(void)) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        installReopenHandler();
         start();
         [NSApp run];
     }
@@ -400,6 +401,7 @@ static void request(NSString *kind, CGWindowID wid, int pid, Reply reply) {
 void frostlightRunQueries(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        installReopenHandler();
         [NSTimer scheduledTimerWithTimeInterval:5 repeats:YES block:^(NSTimer *timer __unused) {
             if (snapshot && NSProcessInfo.processInfo.systemUptime - snapshotTime >= 10)
                 clearSnapshot();

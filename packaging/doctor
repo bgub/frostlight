@@ -27,7 +27,7 @@ def diagnose(code, error):
                 "Do not bypass this warning or remove a trusted key without verifying the change.")
     if "host key verification failed" in error or "strict checking" in error:
         return ("Host key unverified. On the Mac run ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub. "
-                "Compare the ED25519 fingerprint with the first SSH prompt on Linux before accepting.")
+                "Compare the ED25519 fingerprint with the first SSH prompt before accepting.")
     if "permission denied" in error and code == 255:
         return ("SSH authentication failed. Check the Mac account, Remote Login access, public key "
                 "and IdentityFile. Run ssh-add -l in this session to check loaded keys.")
@@ -90,7 +90,7 @@ def main():
         print("Screen capture and input permissions granted.")
     else:
         print("View only. For control, allow Accessibility on the Mac and reopen frostlight.app.")
-    if not os.getenv("WAYLAND_DISPLAY"):
+    if sys.platform.startswith("linux") and not os.getenv("WAYLAND_DISPLAY"):
         print("No Wayland display here. Run the launcher from your Linux desktop.")
     print(f"Run frostlight launcher and choose or add {host} in Machines.")
 

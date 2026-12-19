@@ -44,7 +44,7 @@ pub fn private_dir(path: &Path) -> Result<()> {
 }
 
 pub fn directory() -> Result<PathBuf> {
-    let root = PathBuf::from(env::var_os("XDG_RUNTIME_DIR").context("Missing XDG_RUNTIME_DIR")?);
+    let root = crate::settings::runtime_dir()?;
     // ssh expands tokens in ControlPath even when specified with -S.
     ensure!(
         root.is_absolute()
@@ -69,22 +69,34 @@ pub fn socket_file(path: &Path) -> Result<u64> {
 }
 
 pub fn check_peer(socket: &UnixStream) -> Result<()> {
-    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
-    let mut len = size_of_val(&cred) as libc::socklen_t;
-    // SAFETY: the kernel writes at most len bytes to the supplied ucred.
-    let rc = unsafe {
-        libc::getsockopt(
-            socket.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&raw mut cred).cast(),
-            &mut len,
-        )
-    };
-    ensure!(
-        rc == 0 && len as usize == size_of_val(&cred) && cred.uid == unsafe { libc::geteuid() },
-        "Wrong Frostlight peer"
-    );
+    #[cfg(target_os = "linux")]
+    {
+        let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+        let mut len = size_of_val(&cred) as libc::socklen_t;
+        // SAFETY: the kernel writes at most len bytes to the supplied ucred.
+        let rc = unsafe {
+            libc::getsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&raw mut cred).cast(),
+                &mut len,
+            )
+        };
+        ensure!(
+            rc == 0 && len as usize == size_of_val(&cred) && cred.uid == unsafe { libc::geteuid() },
+            "Wrong Frostlight peer"
+        );
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let (mut uid, mut gid): (libc::uid_t, libc::gid_t) = (0, 0);
+        let rc = unsafe { libc::getpeereid(socket.as_raw_fd(), &mut uid, &mut gid) };
+        ensure!(
+            rc == 0 && uid == unsafe { libc::geteuid() },
+            "Wrong Frostlight peer"
+        );
+    }
     Ok(())
 }
 
@@ -102,15 +114,28 @@ fn connect(dir: &Path) -> Result<UnixStream> {
     }
     // SAFETY: fresh fd transferred once, sockaddr_un is initialized and NUL terminated.
     let socket = unsafe {
+        #[cfg(target_os = "linux")]
         let fd = libc::socket(
             libc::AF_UNIX,
             libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
             0,
         );
+        #[cfg(target_os = "macos")]
+        let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
         if fd < 0 {
             return Err(io::Error::last_os_error().into());
         }
         let socket = UnixStream::from_raw_fd(fd);
+        #[cfg(target_os = "macos")]
+        {
+            if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
+                return Err(io::Error::last_os_error().into());
+            }
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+                return Err(io::Error::last_os_error().into());
+            }
+        }
         if libc::connect(fd, (&raw const addr).cast(), size_of_val(&addr) as _) != 0 {
             return Err(io::Error::last_os_error().into());
         }
@@ -128,33 +153,70 @@ fn start(dir: &Path) -> Result<UnixStream> {
         "Manager is not installed"
     );
     let start = Instant::now();
-    let mut ctl = Command::new("systemctl")
-        .args([
-            "--user",
-            "start",
-            "--no-block",
-            "frostlight-manager.service",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let mut done = false;
-    while start.elapsed() < Duration::from_millis(500) {
-        if !done && let Ok(Some(exit)) = ctl.try_wait() {
-            ensure!(exit.success(), "Cannot start manager");
-            done = true;
+    #[cfg(target_os = "linux")]
+    {
+        let mut ctl = Command::new("systemctl")
+            .args([
+                "--user",
+                "start",
+                "--no-block",
+                "frostlight-manager.service",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut done = false;
+        while start.elapsed() < Duration::from_millis(500) {
+            if !done && let Ok(Some(exit)) = ctl.try_wait() {
+                ensure!(exit.success(), "Cannot start manager");
+                done = true;
+            }
+            if done && let Ok(socket) = connect(dir) {
+                return Ok(socket);
+            }
+            thread::sleep(Duration::from_millis(10));
         }
-        if done && let Ok(socket) = connect(dir) {
-            return Ok(socket);
+        if !done {
+            let _ = ctl.kill();
+            let _ = ctl.wait();
         }
-        thread::sleep(Duration::from_millis(10));
+        bail!("Manager startup timed out")
     }
-    if !done {
-        let _ = ctl.kill();
-        let _ = ctl.wait();
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::process::CommandExt;
+        let exe = installed.join("frostlight");
+        let mut child = Command::new(exe);
+        child
+            .args(["manager", "serve"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        // Detach into its own session so the resident manager outlives the launcher.
+        unsafe {
+            child.pre_exec(|| {
+                if libc::setsid() < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = child.spawn()?;
+        while start.elapsed() < Duration::from_millis(500) {
+            if let Ok(socket) = connect(dir) {
+                return Ok(socket);
+            }
+            if let Ok(Some(_)) = child.try_wait() {
+                if let Ok(socket) = connect(dir) {
+                    return Ok(socket);
+                }
+                bail!("Cannot start manager");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        bail!("Manager startup timed out")
     }
-    bail!("Manager startup timed out")
 }
 
 // Probe first, including on non-systemd desktops with a foreground manager.
@@ -218,7 +280,25 @@ pub fn exchange(
     let deadline = Instant::now() + timeout;
     let mut read = |mut buf: &mut [u8]| -> Result<()> {
         while !buf.is_empty() {
-            socket.set_read_timeout(Some(deadline.saturating_duration_since(Instant::now())))?;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            ensure!(!remaining.is_zero(), "Manager timed out");
+            let mut pfd = libc::pollfd {
+                fd: socket.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ms = remaining.as_millis().min(i32::MAX as u128).max(1) as libc::c_int;
+            let rc = unsafe { libc::poll(&mut pfd, 1, ms) };
+            if rc == 0 {
+                bail!("Manager timed out");
+            }
+            if rc < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(err.into());
+            }
             let n = socket.read(buf)?;
             ensure!(n > 0, "Manager disconnected");
             buf = &mut buf[n..];
