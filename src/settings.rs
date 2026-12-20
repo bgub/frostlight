@@ -39,6 +39,7 @@ pub struct Settings {
     pub previews: bool,
     pub clipboard: bool,
     pub privacy: bool,
+    pub quic: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -56,6 +57,7 @@ impl Default for Settings {
             previews: true,
             clipboard: true,
             privacy: false,
+            quic: false,
         }
     }
 }

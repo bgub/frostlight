@@ -168,6 +168,19 @@ fn require_private_host(machine: &Machine) -> Result<()> {
     );
     Ok(())
 }
+fn reap(mut ssh: process::Child) -> Result<()> {
+    // Give SSH time to close the host session, but never hang the launcher.
+    for _ in 0..50 {
+        if ssh.try_wait()?.is_some() {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let _ = ssh.kill();
+    ssh.wait()?;
+    Ok(())
+}
+
 fn session(request: &str, o: &mut Options, display: &mut Option<Display>) -> Result<()> {
     let synthetic = request.starts_with("pattern ")
         && env::var("FROSTLIGHT_PATTERN_AUDIO").as_deref() == Ok("1")
@@ -177,22 +190,46 @@ fn session(request: &str, o: &mut Options, display: &mut Option<Display>) -> Res
     } else {
         "control"
     };
-    let (socket, mut ssh) = launch(o.machine.stream_ssh(
-        &format!("wire2 {access} {request}"),
-        o.check_console && matches!(o.target, Target::Pinned(_)),
-        display.is_some(),
-    )?)?;
+    let check_console = o.check_console && matches!(o.target, Target::Pinned(_));
+    let reconnect = display.is_some();
+    let (socket, ssh) = if o.quic() {
+        let (ssh_sock, ssh) = launch(o.machine.stream_ssh(
+            &format!("quic wire2 {access} {request}"),
+            check_console,
+            reconnect,
+        )?)?;
+        match crate::quic::connect(ssh_sock)? {
+            crate::quic::ConnectOutcome::Quic(s) | crate::quic::ConnectOutcome::Fallback(s) => {
+                (s, ssh)
+            }
+            crate::quic::ConnectOutcome::NonQuic(line, ssh_sock) if line.starts_with("FAIL2 ") => {
+                let (viewer_sock, mut writer) = UnixStream::pair()?;
+                let _ = std::io::Write::write_all(&mut writer, line.as_bytes());
+                drop(writer);
+                let _ = ssh_sock.shutdown(Shutdown::Both);
+                (viewer_sock, ssh)
+            }
+            crate::quic::ConnectOutcome::NonQuic(_, ssh_sock) => {
+                let _ = ssh_sock.shutdown(Shutdown::Both);
+                let _ = reap(ssh);
+                eprintln!("Mac host does not support QUIC, falling back to SSH");
+                launch(o.machine.stream_ssh(
+                    &format!("wire2 {access} {request}"),
+                    check_console,
+                    reconnect,
+                )?)?
+            }
+        }
+    } else {
+        launch(o.machine.stream_ssh(
+            &format!("wire2 {access} {request}"),
+            check_console,
+            reconnect,
+        )?)?
+    };
     let result = view(&socket, o, display, synthetic);
     let _ = socket.shutdown(Shutdown::Both);
-    // Give SSH time to close the host session, but never hang the launcher.
-    for _ in 0..50 {
-        if ssh.try_wait()?.is_some() {
-            return result;
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-    let _ = ssh.kill();
-    ssh.wait()?;
+    reap(ssh)?;
     result
 }
 fn view(

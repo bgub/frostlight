@@ -84,8 +84,10 @@ fn bridge(args: &[String]) -> Result<()> {
     if service::handles(args) {
         return service::bridge(args);
     }
+    let use_quic = args.first().is_some_and(|a| a == "quic");
+    let stream_args = if use_quic { &args[1..] } else { args };
     ensure!(
-        matches!(args,[version, access, _, ..] if version == "wire2" && matches!(access.as_str(),"control"|"view")),
+        matches!(stream_args,[version, access, _, ..] if version == "wire2" && matches!(access.as_str(),"control"|"view")),
         "Update the viewer to use FROST2"
     );
     use std::os::unix::fs::PermissionsExt;
@@ -97,7 +99,7 @@ fn bridge(args: &[String]) -> Result<()> {
     let server = UnixListener::bind(&path)?;
     server.set_nonblocking(true)?;
     let mut command = vec![path.as_os_str()];
-    command.extend(args.iter().map(std::ffi::OsStr::new));
+    command.extend(stream_args.iter().map(std::ffi::OsStr::new));
     launch(&command)?;
     let start = Instant::now();
     let mut socket = loop {
@@ -119,6 +121,12 @@ fn bridge(args: &[String]) -> Result<()> {
     drop(server);
     drop(directory);
     socket.set_nonblocking(false)?;
+    if use_quic {
+        match crate::quic::serve(socket)? {
+            crate::quic::ServeOutcome::Done => return Ok(()),
+            crate::quic::ServeOutcome::Fallback(s) => socket = s,
+        }
+    }
     let mut input = socket.try_clone()?;
     thread::spawn(move || {
         let _ = io::copy(&mut io::stdin().lock(), &mut input);

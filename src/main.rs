@@ -7,6 +7,7 @@ mod host;
 #[cfg(target_os = "linux")]
 mod manager;
 mod protocol;
+mod quic;
 #[cfg(target_os = "linux")]
 mod settings;
 #[cfg(target_os = "linux")]

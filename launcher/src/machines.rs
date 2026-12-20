@@ -375,7 +375,8 @@ fn merge_settings(base: &Settings, current: &Settings, desired: &Settings) -> Re
         view_only,
         previews,
         clipboard,
-        privacy
+        privacy,
+        quic
     ))
 }
 

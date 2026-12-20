@@ -164,7 +164,10 @@ impl Machine {
         {
             None
         } else {
-            client::path(self, request.starts_with("wire2 "))
+            client::path(
+                self,
+                request.starts_with("wire2 ") || request.starts_with("quic wire2 "),
+            )
         };
         let mut ssh = transport(&self.host, path.as_deref(), false);
         ssh.arg(format!("{guard}{BRIDGE} {request}"));

@@ -60,6 +60,7 @@ pub(super) struct Options {
     pattern: bool,
     size: Option<Size>,
     privacy_override: Option<bool>,
+    quic_override: Option<bool>,
     pub(super) check_console: bool,
 }
 impl Options {
@@ -103,6 +104,11 @@ impl Options {
     pub(super) fn privacy(&self) -> bool {
         self.machine.settings.privacy
     }
+    pub(super) fn quic(&self) -> bool {
+        self.quic_override.unwrap_or_else(|| {
+            self.machine.settings.quic || std::env::var("FROSTLIGHT_QUIC").as_deref() == Ok("1")
+        })
+    }
     pub(super) fn launcher_args(&self, bundle: &str) -> Vec<String> {
         LaunchIntent {
             target: LaunchTarget::Choose(bundle),
@@ -117,6 +123,10 @@ impl Options {
                 "--private" | "--no-private" => {
                     settings.privacy = arg == "--private";
                     self.privacy_override = Some(settings.privacy);
+                }
+                "--quic" | "--no-quic" => {
+                    settings.quic = arg == "--quic";
+                    self.quic_override = Some(settings.quic);
                 }
                 _ if matches!(self.target, Target::Pinned(_)) => {
                     bail!("Expected one app identifier")
@@ -152,7 +162,7 @@ impl Options {
                     ensure!((1..=100).contains(&settings.mbps), "Expected 1–100 Mbps");
                 }
                 _ => bail!(
-                    "frostlight [--machine HOST] [list | pick | app NAME | window ID | desktop] [--no-resize] [--view-only] [--no-clipboard] [--private | --no-private] [--main | --virtual] [--window] [--mute] [--keyboard] [--cursor-percent N] [--bench | --bench-pattern] [--size WxH] [--mbps N]"
+                    "frostlight [--machine HOST] [list | pick | app NAME | window ID | desktop] [--no-resize] [--view-only] [--no-clipboard] [--private | --no-private] [--quic | --no-quic] [--main | --virtual] [--window] [--mute] [--keyboard] [--cursor-percent N] [--bench | --bench-pattern] [--size WxH] [--mbps N]"
                 ),
             }
         }

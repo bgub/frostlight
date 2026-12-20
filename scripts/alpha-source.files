@@ -98,6 +98,7 @@ src/manager/resident.rs
 src/manager/tests.rs
 src/protocol.rs
 src/protocol/wire.rs
+src/quic.rs
 src/settings.rs
 src/viewer/apps.rs
 src/viewer/audio.rs
