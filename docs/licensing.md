@@ -73,10 +73,9 @@ declares AGPL-3.0-or-later. Its [credits](https://github.com/jonesy827/pippin/bl
 also identify iShareScreen research. Local experimental patches include
 upstream context. Keep the patches and modified builds out of the alpha.
 
-The public tree retains the Mac console-state header and diagnostic,
-plus inactive sign-in integration code. The helper crate and its protocol
-implementation are absent. The launcher password UI is disabled in this build.
-No Pippin library is linked. Before including any of the omitted material,
+The public tree contains no Apple sign-in helper, console-state header,
+password prompt, or Pippin code. No Pippin library is linked. Before including
+any of the omitted material,
 establish the origin of the authentication, handshake, display messages,
 record handling and fixtures. Shared wire constants alone cannot resolve
 whether expressive code was adapted. Document independent implementation

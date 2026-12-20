@@ -30,8 +30,7 @@ class Source(unittest.TestCase):
     def test_round_trip(self):
         paths = run(ROOT, "list").decode().splitlines()
         self.assertEqual(paths, sorted(set(paths)))
-        self.assertEqual([p for p in paths if p.startswith("apple-session/")],
-                         ["apple-session/ConsoleSession.h"])
+        self.assertEqual([p for p in paths if p.startswith("apple-session/")], [])
         for path in ("scratch-test", "benchmarks/data", "experiments/demo",
                      ".t3-local", "src/extra.rs", "launcher/target/file"):
             extra = self.tree / path

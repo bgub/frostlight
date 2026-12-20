@@ -14,7 +14,6 @@
 // Process main thread. A stream worker owns one session. Its state must never
 // be shared with the query host, persistent desktop owner or privacy helper.
 void frostlightSetup(void);
-void frostlightLoginFocus(uint32_t seconds);
 bool frostlightDesktop(int32_t width, int32_t height);
 void frostlightStart(bool mainDisplay, bool bench, int32_t width, int32_t height, int32_t bitrate,
                      bool audio, bool allowed, bool privateMode);
@@ -69,6 +68,7 @@ uint64_t frostlightGeometry(void);
 // AppKit, encoder and clipboard callbacks can send concurrently. Native owns
 // bytes until return. Rust must finish reading or copy them before returning.
 void frostlightSend(const uint8_t *bytes, size_t length);
+void frostlightRecord(uint32_t kind, const uint8_t *bytes, size_t length);
 void frostlightMedia(const uint8_t *bytes, size_t length, uint64_t timeUs, uint64_t geometry, bool audio);
 void frostlightClipboard(const uint8_t *bytes, size_t length, bool drag);
 

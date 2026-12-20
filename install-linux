@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Build, package or install the Linux programs as the current user."""
 import argparse
+from contextlib import ExitStack
 import gzip
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
+import pwd
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -14,27 +18,198 @@ import tempfile
 
 VIEWER, LAUNCHER = "frostlight", "frostlight-launcher"
 ARCH = os.uname().machine
-EXECUTABLES = (VIEWER, LAUNCHER, "install-linux", "frostlight-launch", "frostlight-tray",
+EXECUTABLES = (VIEWER, LAUNCHER, "install-linux", "frostlight-tray",
                "frostlight-drop", "packaging/doctor")
-PAYLOAD = (*EXECUTABLES, "install-files.py", "frostlight.desktop", "frostlight-manager.service",
+PAYLOAD = (*EXECUTABLES, "frostlight.desktop", "frostlight-manager.service",
            "docs/install.md", "docs/decoder.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "ARCH")
+COMMANDS = (VIEWER, LAUNCHER, "frostlight-tray", "frostlight-drop", "doctor")
 
 
-def build(package, stage):
+class Layout:
+    def __init__(self):
+        self.home = Path.home()
+        self.data = self._xdg("XDG_DATA_HOME", ".local/share")
+        self.config = self._xdg("XDG_CONFIG_HOME", ".config")
+        if not self.home.is_absolute() or any(
+            c in str(p) for p in (self.home, self.data, self.config) for c in "\r\n"
+        ):
+            sys.exit("Use absolute HOME and single-line XDG paths.")
+        self.bin_dir = self.home / ".local/bin"
+        self.lib = self.home / ".local/lib/frostlight"
+        self.receipt = self.lib / ".install.json"
+        self.apps = self.data / "applications"
+        self.menu = self.apps / "frostlight.desktop"
+        self.palette = self.apps / "frostlight-launcher.desktop"
+        self.unit = self.data / "systemd/user/frostlight-manager.service"
+        self.cli = self.bin_dir / "frostlight"
+        self.shortcut = self.bin_dir / "frostlight-launcher"
+        self.managed = {self.cli, self.shortcut, self.menu, self.palette, self.unit}
+        self.managed.update(self.lib / name for name in COMMANDS)
+
+    def _xdg(self, name, fallback):
+        path = Path(os.getenv(name, ""))
+        return path if path.is_absolute() else self.home / fallback
+
+
+def regular(path):
+    return not path.is_symlink() and path.is_file()
+
+
+def key(path):
+    return str(path.parent.resolve() / path.name)
+
+
+def fingerprint(path):
+    if path.is_symlink():
+        return "link:" + os.readlink(path)
+    if path.is_file():
+        return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+    return None
+
+
+def read_receipt(layout):
+    if layout.lib.is_symlink() or (layout.lib.exists() and not layout.lib.is_dir()):
+        sys.exit(f"Refusing to use {layout.lib}")
+    if not os.path.lexists(layout.receipt):
+        return {}
+    if regular(layout.receipt):
+        try:
+            owned = json.loads(layout.receipt.read_bytes())
+            if (isinstance(owned, dict) and key(layout.unit) in owned and key(layout.cli) in owned
+                    and all(isinstance(v, str) for v in owned.values())):
+                return owned
+        except ValueError:
+            pass
+    sys.exit(f"Invalid receipt or changed HOME or XDG_DATA_HOME: {layout.receipt}")
+
+
+def desktop_exec(path):
+    # The desktop reader unescapes the string, then parses the quoted argument.
+    escapes = {"\\": "\\" * 4, "%": "%%", **{c: "\\\\" + c for c in '"$`'}}
+    return '"' + str(path).translate(str.maketrans(escapes)) + '"'
+
+
+def desktop(path, text):
+    if shutil.which("desktop-file-validate"):
+        with tempfile.TemporaryDirectory() as folder:
+            candidate = Path(folder) / path.name
+            candidate.write_text(text, encoding="utf-8")
+            subprocess.run(["desktop-file-validate", candidate], check=True)
+    return text
+
+
+def commit(layout, files, links):
+    # Stage on each destination filesystem and roll back atomically on failure.
+    with ExitStack() as staging, ExitStack() as rollback:
+        pending = {}
+        hashes = {}
+        for path, content in [*files.items(), *links.items(), (layout.receipt, None)]:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            folder = staging.enter_context(tempfile.TemporaryDirectory(dir=path.parent))
+            tmp = pending[path] = Path(folder) / path.name
+            if path == layout.receipt:
+                tmp.write_text(json.dumps(hashes, sort_keys=True) + "\n")
+                tmp.chmod(0o600)
+                continue
+            if path in links:
+                tmp.symlink_to(content)
+            else:
+                if isinstance(content, Path):
+                    shutil.copyfile(content, tmp)
+                else:
+                    tmp.write_text(content, encoding="utf-8")
+                tmp.chmod(0o755 if path.parent == layout.lib else 0o644)
+            if path in layout.managed:
+                hashes[key(path)] = fingerprint(tmp)
+        for path, tmp in pending.items():
+            if os.path.lexists(path):
+                backup = tmp.with_name("previous")
+                os.link(path, backup, follow_symlinks=False)
+                rollback.callback(backup.replace, path)
+            else:
+                rollback.callback(path.unlink, missing_ok=True)
+            tmp.replace(path)
+        rollback.pop_all()
+
+
+def reload_systemd(layout):
+    # Never enable/start a service. A missing systemd session is normal.
+    runtime = Path(os.getenv("XDG_RUNTIME_DIR", ""))
+    if (runtime.is_absolute() and (runtime / "systemd/private").is_socket()
+            and layout.home == Path(pwd.getpwuid(os.getuid()).pw_dir) and shutil.which("systemctl")):
+        try:
+            subprocess.run(["systemctl", "--user", "daemon-reload"], check=True, timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            print("Could not reload user units. Run systemctl --user daemon-reload.", file=sys.stderr)
+
+
+def uninstall(layout, owned):
+    if not owned:
+        sys.exit("No install receipt. No files removed.")
+    # The receipt proves ownership only within a fixed set of local paths.
+    for path in sorted(layout.managed):
+        if key(path) in owned and os.path.lexists(path):
+            if fingerprint(path) == owned[key(path)]:
+                path.unlink()
+            else:
+                print(f"Keeping changed file: {path}")
+    layout.receipt.unlink()
+    if not any(layout.lib.iterdir()):
+        layout.lib.rmdir()
+    print("Removed installed files. Kept settings, pins, SSH configuration and session state.")
+    reload_systemd(layout)
+
+
+def install_files(layout, owned, viewer, launcher):
+    tray = Path("frostlight-tray").read_text(encoding="utf-8")
+    text = Path(layout.menu.name).read_text(encoding="utf-8").replace(
+        "Exec=frostlight ", f"Exec={desktop_exec(layout.cli)} "
+    )
+    hidden = text.split("Actions=", 1)[0] + "NoDisplay=true\nX-Frostlight-Palette=true\n"
+    files = {
+        layout.lib / VIEWER: viewer,
+        layout.lib / LAUNCHER: launcher,
+        layout.lib / "doctor": Path("packaging/doctor"),
+        layout.lib / "frostlight-drop": Path("frostlight-drop"),
+        layout.lib / "frostlight-tray": tray,
+        layout.menu: desktop(layout.menu, text),
+        layout.palette: desktop(layout.palette, hidden),
+        layout.unit: Path(layout.unit.name).read_text(),
+    }
+    links = {
+        layout.cli: str(layout.lib / VIEWER),
+        layout.shortcut: str(layout.lib / LAUNCHER),
+    }
+
+    for path, content in files.items():
+        if isinstance(content, Path) and not regular(content):
+            sys.exit(f"Missing or invalid artifact: {content}")
+        if not os.path.lexists(path):
+            continue
+        if regular(path) and (
+            owned.get(key(path)) == fingerprint(path)
+            or (not owned and path.parent != layout.lib and path.read_bytes() == content.encode())
+        ):
+            continue
+        sys.exit(f"Refusing to replace {path}. Back up local changes first.")
+    for path, target in links.items():
+        if not os.path.lexists(path):
+            continue
+        if owned.get(key(path)) == fingerprint(path) or fingerprint(path) == "link:" + target:
+            continue
+        sys.exit(f"Refusing to replace {path}. Back up local changes first.")
+    if not owned and layout.lib.exists() and not layout.cli.exists() and any(layout.lib.iterdir()):
+        sys.exit(f"Refusing to replace {layout.lib}")
+    commit(layout, files, links)
+    reload_systemd(layout)
+
+
+def build(package):
     target = Path(os.getenv("CARGO_TARGET_DIR", "target")).resolve()
-    if package and Path("apple-session/Cargo.toml").exists():
-        subprocess.run(["scripts/alpha-source", "export", stage / "source"], check=True)
-        os.chdir(stage / "source")
-    full = Path("apple-session/Cargo.toml").exists()
-    if full and package:
-        sys.exit("Packaging requires a core export.")
-    # Core installs and packages reuse one release build. Never reuse full
-    # artifacts in core, even when running in the same development checkout.
-    profile = "full" if full else "core"
     registry = Path(os.getenv("CARGO_HOME", Path.home() / ".cargo")).resolve()
     env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy")
     env.setdefault("CARGO_BUILD_JOBS", "2")
-    if not full:
+    if package:
         flags = env.get("CARGO_ENCODED_RUSTFLAGS", "\x1f".join(env.get("RUSTFLAGS", "").split()))
         remap = f"--remap-path-prefix={Path.cwd()}=/src\x1f--remap-path-prefix={registry}=/cargo"
         env["CARGO_ENCODED_RUSTFLAGS"] = flags + "\x1f" + remap if flags else remap
@@ -43,12 +218,8 @@ def build(package, stage):
         if not re.search(r"\s", str(registry)):
             env["CFLAGS"] = f"{env.get('CFLAGS', '')} -ffile-prefix-map={registry}=/cargo"
     programs = {}
-    crates = {VIEWER: ".", LAUNCHER: "launcher"}
-    if full:
-        crates["frostlight-session"] = "apple-session"
-    for name, crate in crates.items():
-        base = target if name == VIEWER else Path(os.getenv("FROSTLIGHT_LAUNCHER_TARGET_DIR", target))
-        out = base.resolve() / profile
+    for name, crate in ((VIEWER, "."), (LAUNCHER, "launcher")):
+        out = target if name == VIEWER else Path(os.getenv("FROSTLIGHT_LAUNCHER_TARGET_DIR", target)).resolve()
         for command in ("test", "build"):
             subprocess.run(["cargo", command, "--locked", "--release", "--manifest-path",
                             Path(crate) / "Cargo.toml", "--target-dir", out], env=env, check=True)
@@ -64,7 +235,7 @@ def checksums(payload):
     return "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in sorted(payload.items()))
 
 
-def package(output, programs):
+def make_package(output, programs):
     version = re.search(r'^version = "(\d+\.\d+\.\d+)"$', Path("Cargo.toml").read_text(), re.M)
     if not version:
         sys.exit("Invalid package version.")
@@ -86,7 +257,7 @@ def package(output, programs):
         digest.write_text(checksums({archive.name: archive.read_bytes()}))
         archive.replace(output / archive.name)
         digest.replace(output / digest.name)
-    print(f"Local core package: {output / archive.name}")
+    print(f"Local package: {output / archive.name}")
 
 
 def prebuilt():
@@ -107,15 +278,14 @@ def validate(programs, stage):
     env = {"HOME": str(stage)}
     if "LD_LIBRARY_PATH" in os.environ:
         env["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH"]
-    expected = b"full" if "frostlight-session" in programs else b"core"
-    for name in (VIEWER, LAUNCHER):
-        try:
-            result = subprocess.check_output([programs[name], "--build-profile"], env=env, timeout=10)
-        except (OSError, subprocess.SubprocessError) as error:
-            sys.exit(f"Cannot load {name}: {error}. Check runtime libraries or build locally.")
-        if result.strip() != expected:
-            sys.exit(f"Expected a {expected.decode()} build of {name}. Rebuild in a fresh target directory.")
-    subprocess.run([programs[VIEWER], "--test"], env=env, check=True)
+    try:
+        subprocess.check_output([programs[LAUNCHER], "--help"], env=env, timeout=10)
+    except (OSError, subprocess.SubprocessError) as error:
+        sys.exit(f"Cannot load {LAUNCHER}: {error}. Check runtime libraries or build locally.")
+    try:
+        subprocess.run([programs[VIEWER], "--test"], env=env, check=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as error:
+        sys.exit(f"Cannot load {VIEWER}: {error}. Check runtime libraries or build locally.")
 
 
 def main():
@@ -123,28 +293,35 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--package", metavar="OUTPUT_DIRECTORY")
     modes.add_argument("--uninstall", action="store_true")
+    modes.add_argument("--commit", nargs=2, metavar=("VIEWER", "LAUNCHER"),
+                       help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.package == "":
         parser.error("expected an output directory")
     if not os.path.isabs(os.getenv("HOME", "")):
         sys.exit("Set HOME to your absolute home directory.")
-    output = args.package and Path(args.package).resolve()
-    os.chdir(Path(__file__).resolve().parent)
     if not sys.platform.startswith("linux"):
         sys.exit("Run this installer on Linux.")
-    installer = [sys.executable, "install-files.py"]
+    output = args.package and Path(args.package).resolve()
+    commit_paths = [Path(p).resolve() for p in args.commit] if args.commit else None
+    os.chdir(Path(__file__).resolve().parent)
+    layout = Layout()
     if args.uninstall:
-        os.execv(sys.executable, [*installer, "--uninstall"])
+        uninstall(layout, read_receipt(layout))
+        return
+    if commit_paths:
+        install_files(layout, read_receipt(layout), *commit_paths)
+        return
     source = Path("Cargo.toml").is_file()
     if output and not source:
         sys.exit("Packaging requires the source tree.")
     with tempfile.TemporaryDirectory() as tmp:
-        programs = build(output, Path(tmp)) if source else prebuilt()
+        programs = build(bool(output)) if source else prebuilt()
         validate(programs, Path(tmp))
         if output:
-            package(output, programs)
+            make_package(output, programs)
         else:
-            subprocess.run([*installer, *programs.values()], check=True)
+            install_files(layout, read_receipt(layout), programs[VIEWER], programs[LAUNCHER])
             print("Installed ~/.local/bin/frostlight. Run frostlight doctor SSH_ALIAS or frostlight launcher.")
 
 

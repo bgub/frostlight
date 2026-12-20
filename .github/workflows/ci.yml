@@ -92,7 +92,6 @@ jobs:
           SDL_AUDIO_DRIVER: dummy
           SDL_RENDER_DRIVER: software
           FROSTLIGHT_DECODER: software
-          FROSTLIGHT_TEST_PROFILE: core
           FROSTLIGHT_TEST_WESTON: "1"
           # Only the native Ubuntu runner is unprivileged. Sway refuses root.
           FROSTLIGHT_TEST_SWAY: ${{ matrix.installer && '1' || '0' }}

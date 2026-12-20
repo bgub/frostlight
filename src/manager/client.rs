@@ -244,20 +244,6 @@ pub fn query(m: &Machine, op: &str) -> Option<Vec<u8>> {
     exchange(socket, &request, Duration::from_secs(15)).ok()?
 }
 
-pub fn ensure_apple(m: &Machine, mirror: bool) -> Option<Result<bool>> {
-    let (socket, request) = prepare(m, if mirror { "mirror" } else { "ensure" })?;
-    // After dispatch even a broken socket is a final result, never a retry.
-    Some(
-        exchange(socket, &request, Duration::from_secs(345)).and_then(|reply| {
-            match reply.as_deref() {
-                Some(b"CHECK_CONSOLE\n") => Ok(true),
-                Some(b"") => Ok(false),
-                _ => bail!("Apple session unavailable"),
-            }
-        }),
-    )
-}
-
 pub fn path(m: &Machine, stream: bool) -> Option<PathBuf> {
     let (socket, request) = prepare(m, if stream { "stream" } else { "path" })?;
     let bytes = exchange(socket, &request, Duration::from_millis(450)).ok()??;

@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Install on a developer's Linux machine without replacing any source checkout.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+[[ $# == 1 && -n $1 && $1 != -* ]] || { echo "Usage: $0 SSH_DESTINATION" >&2; exit 2; }
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+scripts/alpha-source export "$stage/src"
+# The remote login shell may be fish. Explicitly select sh for the script,
+# leaving standard input available to tar. Sync into a fixed directory and
+# preserve mtimes of unchanged files so Cargo keeps path-dep caches (e.g. gpui).
+remote=$(cat <<'SH'
+set -eu
+case ${XDG_CACHE_HOME:-} in
+    /*) cache=$XDG_CACHE_HOME ;;
+    *) cache=$HOME/.cache ;;
+esac
+cache="$cache/frostlight/deploy"
+src="$cache/src"
+mkdir -p "$src"
+python3 -c "
+import stat, sys, tarfile
+from pathlib import Path
+
+root = Path(sys.argv[1]).resolve()
+seen = set()
+with tarfile.open(fileobj=sys.stdin.buffer, mode=\"r|*\") as tar:
+    for member in tar:
+        if not member.isfile():
+            continue
+        rel = Path(member.name.lstrip(\"./\"))
+        if rel.is_absolute() or \"..\" in rel.parts:
+            sys.exit(\"Unsafe archive path: \" + member.name)
+        dest = root / rel
+        seen.add(rel)
+        data = tar.extractfile(member).read()
+        mode = 0o755 if member.mode & 0o100 else 0o644
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if not dest.is_file() or dest.read_bytes() != data:
+            dest.write_bytes(data)
+        if stat.S_IMODE(dest.stat().st_mode) != mode:
+            dest.chmod(mode)
+
+for path in sorted(root.rglob(\"*\"), reverse=True):
+    rel = path.relative_to(root)
+    if path.is_symlink() or path.is_file():
+        if rel not in seen:
+            path.unlink()
+    elif path.is_dir() and not any(path.iterdir()):
+        path.rmdir()
+" "$src"
+cd "$src"
+CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$(nproc)}" CARGO_TARGET_DIR="$cache/target" ./install-linux
+SH
+)
+COPYFILE_DISABLE=1 tar -C "$stage/src" -cf - . |
+ssh -T -oBatchMode=yes -oStrictHostKeyChecking=yes -oForwardAgent=no -oClearAllForwardings=yes -- "$1" "sh -c '$remote'"

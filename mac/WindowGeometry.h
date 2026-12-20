@@ -88,3 +88,51 @@ static inline bool companionIsProvenanceTransient(bool wasFocused, bool overlaps
         lastReleaseAt > 0 && appearedAt >= lastReleaseAt && appearedAt - lastReleaseAt <= 1.5;
     return fromPress || fromRelease;
 }
+
+typedef enum {
+    CompanionIgnore = 0,
+    CompanionComposite = 1,
+    CompanionSpawnFloat = 2,
+    CompanionSpawnTile = 3,
+} CompanionAction;
+
+typedef struct {
+    uint32_t wid;
+    int layer;
+    CGRect rect;
+    bool privacyOk;
+    bool alreadySpawned;
+    bool unshareable;
+    double appearedAt;
+} CompanionCandidate;
+
+// Pure policy classifying each same-app window above `selected` into inline
+// compositing (modals/popups), spawning a separate floating or tiled viewer
+// window, or ignoring it. Privacy is checked once via `c.privacyOk`.
+static inline CompanionAction classifyCompanion(CompanionCandidate c, CGRect parent,
+                                                uint32_t selected, int selectedLayer,
+                                                uint32_t focusedWid, uint32_t modalWid,
+                                                bool wasFocused, double lastPressAt,
+                                                double lastReleaseAt, double now) {
+    if (!c.wid || c.wid == selected || !c.privacyOk || CGRectIsEmpty(c.rect))
+        return CompanionIgnore;
+    bool isModal = modalWid != 0 && c.wid == modalWid;
+    bool overlaps = CGRectIntersectsRect(parent, c.rect);
+    if (selectedLayer == 0 && !c.alreadySpawned && !isModal) {
+        if (companionIsFloatingLayer(c.layer) && overlaps &&
+            (focusedWid == selected || focusedWid == c.wid))
+            return CompanionSpawnFloat;
+        if (c.layer == 0 && focusedWid == c.wid &&
+            companionIsProvenanceTransient(wasFocused, overlaps, c.appearedAt, lastPressAt,
+                                           lastReleaseAt, now))
+            return CompanionSpawnTile;
+    }
+    bool groupFocused = (focusedWid == selected) || (modalWid != 0 && focusedWid == modalWid);
+    if (!groupFocused || c.unshareable)
+        return CompanionIgnore;
+    if (isModal)
+        return CompanionComposite;
+    if (companionIsPopupLayer(c.layer) && overlaps)
+        return CompanionComposite;
+    return CompanionIgnore;
+}

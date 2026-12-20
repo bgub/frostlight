@@ -24,11 +24,11 @@ impl Window {
             format!("{} — {}", self.app, self.title)
         }
     }
-    pub fn identity(&self, m: &Machine, legacy: bool) -> Result<String> {
-        self.install(&data(), m, legacy)
+    pub fn identity(&self, m: &Machine) -> Result<String> {
+        self.install(&data(), m)
     }
-    fn install(&self, root: &Path, m: &Machine, legacy: bool) -> Result<String> {
-        m.mirror_identity(root, legacy, &self.bundle, &self.app, &self.icon)
+    fn install(&self, root: &Path, m: &Machine) -> Result<String> {
+        m.mirror_identity(root, &self.bundle, &self.app, &self.icon)
     }
     fn parse(line: &str) -> Result<Self> {
         let fields: Vec<_> = line.splitn(7, '\t').collect();
@@ -56,7 +56,6 @@ impl Window {
 
 pub(super) fn resolve(
     m: &Machine,
-    legacy: bool,
     bundle: &str,
     reader: &mut impl BufRead,
 ) -> Result<Option<Window>> {
@@ -80,15 +79,11 @@ pub(super) fn resolve(
         window.bundle.is_empty() || window.bundle == bundle,
         "Unexpected app identifier"
     );
-    window.icon = fs::read(data().join(if legacy {
-        format!("frostlight/icons/{bundle}.png").into()
+    let icon = m.icon(bundle);
+    window.icon = fs::read(data().join(if data().join(&icon).is_file() {
+        icon
     } else {
-        let icon = m.icon(bundle);
-        if data().join(&icon).is_file() {
-            icon
-        } else {
-            m.mirror_icon(bundle)
-        }
+        m.mirror_icon(bundle)
     }))
     .unwrap_or_default();
     window.bundle = bundle.to_owned();
@@ -114,14 +109,14 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let mut window = Window::parse("org.example.App\tiVBORw0KGgo=\t55\t12\tExample\tHome")?;
         assert_eq!(
-            window.install(dir.path(), &m, true)?,
+            window.install(dir.path(), &m)?,
             "frostlight-mirror-1234567890abcdef-org.example.App"
         );
         let private = tempfile::tempdir()?;
         let mut protected = m.clone();
         protected.settings.privacy = true;
         assert_eq!(
-            window.install(private.path(), &protected, true)?,
+            window.install(private.path(), &protected)?,
             protected.mirror_id(&window.bundle)
         );
         assert_eq!(fs::read_dir(private.path())?.count(), 0);
@@ -133,13 +128,8 @@ mod tests {
                 .status()?
                 .success()
         );
-        fs::write(apps.join("beam-remote-org.example.App.desktop"), "")?;
-        assert_eq!(
-            window.install(dir.path(), &m, true)?,
-            "beam-remote-org.example.App"
-        );
         window.bundle = "../other".into();
-        assert!(window.install(dir.path(), &m, true).is_err());
+        assert!(window.install(dir.path(), &m).is_err());
         Ok(())
     }
     #[test]
@@ -161,27 +151,13 @@ mod tests {
     #[test]
     fn interrupted_resolution_is_a_transport_error() {
         for partial in ["", "TARGET\t12\t34\tMail\tIn"] {
-            let err = resolve(
-                &Machine::default(),
-                false,
-                "org.Mail",
-                &mut partial.as_bytes(),
-            )
-            .unwrap_err();
+            let err = resolve(&Machine::default(), "org.Mail", &mut partial.as_bytes()).unwrap_err();
             assert_eq!(
                 err.downcast_ref::<std::io::Error>().unwrap().kind(),
                 std::io::ErrorKind::UnexpectedEof
             );
         }
         let wrong = "TARGET\torg.Other\t\t12\t34\tMail\tInbox\n";
-        assert!(
-            resolve(
-                &Machine::default(),
-                false,
-                "org.Mail",
-                &mut wrong.as_bytes()
-            )
-            .is_err()
-        );
+        assert!(resolve(&Machine::default(), "org.Mail", &mut wrong.as_bytes()).is_err());
     }
 }

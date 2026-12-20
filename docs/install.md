@@ -29,7 +29,7 @@ signing. Reuse the same identity on upgrades to help preserve permissions.
    for the signed-in account only. This grants shell access to that account.
    Use a trusted LAN or private VPN. Keep SSH off the public internet.
 3. Note the displayed account and hostname. In Terminal on the Mac, run
-   `./connect fingerprint` from the source root, or
+   `./scripts/dev/connect fingerprint` from the source root, or
    `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`. Save the displayed
    ED25519 fingerprint for the first SSH connection.
 4. Close setup and keep the Mac awake and signed in. For first use, leave it
@@ -222,27 +222,17 @@ packages. Upgrade both ends with the same install commands. Re-run the
 diagnostic. To roll back, reinstall the previous pair and restore your
 backup if needed.
 
-- Legacy wormlight and Beam settings and icons are copied once. Existing
-  Frostlight directories take precedence. Owned pins keep their IDs and
-  machine selectors. Old aliases are retained where available.
-- The core build excludes the experimental Apple session helper. Before
-  switching from a full development build, stop any active Apple session
-  with that build, check the Mac's lock state and disable its opt-in if
-  desired. Core ignores the old helper and flag. Restoring a full build
-  may reactivate that preference. An upgrade does not stop running sessions.
 - On Linux run `./install-linux --uninstall` from source or the extracted
   package with the same HOME and XDG paths. The installer checks its
   `~/.local/lib/frostlight/.install.json` receipt. It skips changed files,
   leaves settings, icons, pins, SSH keys and aliases in SSH config intact,
   and never recursively removes user directories. Unpin apps before removal
-  if desired. For an older install without a receipt, upgrade first.
-  If an upgrade reports a collision, inspect and move your edited file to
-  a safe backup, then retry.
+  if desired. If an upgrade reports a collision, inspect and move your edited
+  file to a safe backup, then retry.
 - On the Mac close setup, disconnect clients and let any idle host exit.
-  Move only the installed `~/Applications/frostlight.app` to Trash. Remove
-  the hidden `wormlight.app` and `Beam.app` links only after checking with
-  `ls -l` that they point to that app. Review privacy grants and Remote Login
-  manually. Keep any access still needed for other work.
+  Move only the installed `~/Applications/frostlight.app` to Trash. Review
+  privacy grants and Remote Login manually. Keep any access still needed for
+  other work.
 
 ## Build and check local packages
 
@@ -264,31 +254,28 @@ cd frostlight-*-linux-*/
 ./install-linux
 ```
 
-The package command builds and tests the core release without installing
+The package command builds and tests the release without installing
 it. It produces `frostlight-VERSION-linux-ARCH.tar.gz` and a SHA-256 sidecar.
 The archive uses fixed metadata and an explicit file list. It contains the
 installer, viewer, launcher, scripts, desktop and service templates, this
-guide, the decoder guide, license, notices and internal checksums. It excludes the optional
-Apple helper, credentials and machine settings.
+guide, the decoder guide, license, notices and internal checksums. It excludes
+credentials and machine settings.
 
 To reuse a trusted local build, copy the archive and checksum to an empty
 directory, check against the original build machine and follow the commands
 from `sha256sum` onward. Use the same architecture and compatible distribution
 and shared libraries. The installed commands need Bash, Python, coreutils,
 OpenSSH and runtime libraries. The installer checks hashes, architecture,
-both executable profiles and the viewer self-test before copying files.
+the launcher binary and the viewer self-test before copying files.
 It also validates desktop entries when desktop-file-utils is available.
 A local package uses the target machine's libraries. It doesn't bundle SDL
 or FFmpeg. Build from source when the runtime libraries differ. Remove
 private runtime paths from build flags before packaging. The builder
 rejects embedded paths to your home, source tree or Cargo registry.
 
-For developers, `./deploy SSH_DESTINATION` stages the reviewed core export
-on a trusted Linux machine and installs there, caching builds under
-`$XDG_CACHE_HOME/frostlight/deploy` (default `~/.cache/frostlight/deploy`).
-Only a private development checkout can run `./deploy --full SSH_DESTINATION`.
-That mode also transfers the experimental Linux helper sources. Keep it off
-release machines and out of release packages.
+For developers, `./scripts/dev/deploy SSH_DESTINATION` stages the reviewed
+source export on a trusted Linux machine and installs there, caching builds
+under `$XDG_CACHE_HOME/frostlight/deploy` (default `~/.cache/frostlight/deploy`).
 
 ### macOS
 

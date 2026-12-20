@@ -9,6 +9,7 @@ void sendGreeting(int width, int height, bool allowed, CGSize points);
 void startReader(CGDirectDisplayID screen, bool allowed);
 CGDirectDisplayID onlineMainDisplay(void);
 void sendPacket(NSData *packet);
+void sendRecord(uint32_t kind, const void *bytes, size_t length);
 _Noreturn void fail(NSString *message);
 void watchCursor(BOOL benchmark, CGDirectDisplayID screen);
 bool prepareAudio(void);

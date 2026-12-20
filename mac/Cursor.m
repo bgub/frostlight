@@ -12,11 +12,10 @@ static NSData *cursorPacket(NSCursor *cursor, CGSize bounds) {
     uint16_t info[] = {htons((uint16_t)bounds.width), htons((uint16_t)bounds.height),
                        htons(w), htons(h), htons(MAX(0, MIN(w - 1, lround(p.x)))),
                        htons(MAX(0, MIN(h - 1, lround(p.y))))};
-    NSMutableData *packet = [NSMutableData dataWithLength:16 + 16 * w * h];
+    NSMutableData *packet = [NSMutableData dataWithLength:sizeof info + 16 * w * h];
     uint8_t *bytes = packet.mutableBytes;
-    memcpy(bytes, "CUR2", 4);
-    memcpy(bytes + 4, info, sizeof info);
-    bytes += 4 + sizeof info;
+    memcpy(bytes, info, sizeof info);
+    bytes += sizeof info;
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef ctx = CGBitmapContextCreate(bytes, 2 * w, 2 * h, 8, 8 * w, space,
                                              kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
@@ -59,7 +58,7 @@ void watchCursor(BOOL bench, CGDirectDisplayID screen) {
         if (!packet || [packet isEqualToData:last])
             return;
         last = packet;
-        sendPacket(packet);
+        sendRecord(RECORD_CURSOR, packet.bytes, packet.length);
     };
     [NSTimer scheduledTimerWithTimeInterval:bench ? .5 : 1. / 30 repeats:YES block:sample];
 }

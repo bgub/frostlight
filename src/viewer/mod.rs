@@ -43,21 +43,6 @@ fn launch(mut command: process::Command) -> Result<(UnixStream, process::Child)>
     Ok((socket, ssh))
 }
 
-fn ensure_hyprland_floating_rule() {
-    if env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
-        return;
-    }
-    let _ = process::Command::new("hyprctl")
-        .args([
-            "eval",
-            r#"hl.window_rule({name="frostlight-floating",enabled=true,match={class="^frostlight-floating$"},float=true,center=true})"#,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-}
-
 pub fn run() -> Result<()> {
     if env::args().skip(1).eq(["--test"]) {
         ensure!(keys::verify(), "Logical key mapping failed");
@@ -69,10 +54,10 @@ pub fn run() -> Result<()> {
         return Ok(());
     };
     if o.floating {
-        ensure_hyprland_floating_rule();
+        crate::hyprland_window_rule("frostlight-floating", "^frostlight-floating$", None);
         Sdl::app_id("frostlight-floating");
     } else {
-        Sdl::app_id(&o.target.app_id(&o.machine, o.legacy));
+        Sdl::app_id(&o.target.app_id(&o.machine));
     }
     let sdl = Sdl::init(o.bench)?;
     if o.privacy() {
@@ -80,6 +65,7 @@ pub fn run() -> Result<()> {
     }
     let mut display = None;
     let mut retries = 0;
+    let mut unlocked = false;
     loop {
         let started = Instant::now();
         let result = session(&o.request(|| sdl.primary())?, &mut o, &mut display);
@@ -101,15 +87,27 @@ pub fn run() -> Result<()> {
             o.machine.connection_lost();
         }
         let Some(d) = display.as_mut() else {
+            if !unlocked
+                && !o.companion
+                && stream::locked(error)
+                && let Some(mut cmd) = o.unlock_command()
+            {
+                unlocked = true;
+                match cmd.status() {
+                    Ok(status) if status.success() => continue,
+                    Ok(status) => eprintln!("Unlock command failed ({status})"),
+                    Err(e) => eprintln!("Could not run unlock command: {e}"),
+                }
+            }
             return result;
         };
         let delay = Duration::from_millis(400 << retries.min(4));
         retries += 1;
         eprintln!("Connection interrupted. Reconnecting ({retries})");
         d.keyboard_grab(false);
-        let offer = stream::locked(error) && o.target.window().is_some() && o.sign_in().is_some();
+        let offer = stream::locked(error) && o.unlock_command().is_some();
         let notice = if offer {
-            "Mac locked · Click to sign in"
+            "Mac locked · Click to unlock"
         } else {
             stream::reconnect_notice(error)
         };
@@ -127,8 +125,8 @@ pub fn run() -> Result<()> {
             Offline::Close => return Ok(()),
             Offline::Retry => (),
             Offline::SignIn => {
-                d.reconnecting("Sign in to resume")?;
-                if sign_in_closed(&o)? {
+                d.reconnecting("Unlocking Mac…")?;
+                if unlock_closed(&o)? {
                     return Ok(());
                 }
                 retries = 0;
@@ -137,27 +135,13 @@ pub fn run() -> Result<()> {
     }
 }
 
-// Called only after an explicit gesture. Recheck the opt-in and keep
-// handling close events during either managed or standalone sign-in.
-fn sign_in_closed(o: &Options) -> Result<bool> {
-    let Some(mut fallback) = o.sign_in() else {
+// Run the optional external unlock hook while keeping close events responsive.
+fn unlock_closed(o: &Options) -> Result<bool> {
+    let Some(mut cmd) = o.unlock_command() else {
         return Ok(false);
     };
-    let machine = o.machine.clone();
-    let ensure = thread::spawn(move || machine.managed_ensure(false));
     let poll = Duration::from_millis(50);
-    while !ensure.is_finished() {
-        if controls::disconnected(poll) {
-            return Ok(true);
-        }
-    }
-    if let Some(result) = ensure.join().unwrap() {
-        if let Err(e) = result {
-            eprintln!("Sign-in unavailable: {e}");
-        }
-        return Ok(false);
-    }
-    match fallback.spawn() {
+    match cmd.spawn() {
         Ok(mut child) => {
             while child.try_wait()?.is_none() {
                 if controls::disconnected(poll) {
@@ -167,7 +151,7 @@ fn sign_in_closed(o: &Options) -> Result<bool> {
                 }
             }
         }
-        Err(e) => eprintln!("Could not start sign-in: {e}"),
+        Err(e) => eprintln!("Could not run unlock command: {e}"),
     }
     Ok(false)
 }
@@ -210,14 +194,12 @@ fn session(request: &str, o: &mut Options, display: &mut Option<Display>) -> Res
     } else {
         "control"
     };
-    let check_console = o.check_console && matches!(o.target, Target::Pinned(_));
     let reconnect = display.is_some();
     let (socket, ssh) = if o.quic() {
-        let (ssh_sock, ssh) = launch(o.machine.stream_ssh(
-            &format!("quic wire2 {access} {request}"),
-            check_console,
-            reconnect,
-        )?)?;
+        let (ssh_sock, ssh) = launch(
+            o.machine
+                .stream_ssh(&format!("quic wire2 {access} {request}"), reconnect)?,
+        )?;
         match crate::quic::connect(ssh_sock)? {
             crate::quic::ConnectOutcome::Quic(s) | crate::quic::ConnectOutcome::Fallback(s) => {
                 (s, ssh)
@@ -233,19 +215,17 @@ fn session(request: &str, o: &mut Options, display: &mut Option<Display>) -> Res
                 let _ = ssh_sock.shutdown(Shutdown::Both);
                 let _ = reap(ssh);
                 eprintln!("Mac host does not support QUIC, falling back to SSH");
-                launch(o.machine.stream_ssh(
-                    &format!("wire2 {access} {request}"),
-                    check_console,
-                    reconnect,
-                )?)?
+                launch(
+                    o.machine
+                        .stream_ssh(&format!("wire2 {access} {request}"), reconnect)?,
+                )?
             }
         }
     } else {
-        launch(o.machine.stream_ssh(
-            &format!("wire2 {access} {request}"),
-            check_console,
-            reconnect,
-        )?)?
+        launch(
+            o.machine
+                .stream_ssh(&format!("wire2 {access} {request}"), reconnect)?,
+        )?
     };
     let result = view(&socket, o, display, synthetic);
     let _ = socket.shutdown(Shutdown::Both);
@@ -262,7 +242,7 @@ fn view(
     let mut reader = BufReader::new(socket);
     if let Target::Pinned(bundle) = &o.target {
         stream::check_pinned(&mut reader)?;
-        let Some(window) = apps::resolve(&o.machine, o.legacy, bundle, &mut reader)? else {
+        let Some(window) = apps::resolve(&o.machine, bundle, &mut reader)? else {
             process::Command::new(crate::settings::home().join(".local/bin/frostlight"))
                 .args(o.launcher_args(bundle))
                 .spawn()?;

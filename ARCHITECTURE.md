@@ -38,7 +38,5 @@ order. [SDL](src/viewer/display.rs) presents the newest frame. The viewer
 maps input to the presented geometry and the host rejects stale presses.
 Opus carries 48 kHz stereo audio.
 
-[Bridge.h](mac/Bridge.h) defines Rust and Objective-C ownership. Mac login
-queries require [ConsoleSession.h](apple-session/ConsoleSession.h), the only
-file from the experimental sign-in subtree in the alpha. On Linux,
+[Bridge.h](mac/Bridge.h) defines Rust and Objective-C ownership. On Linux,
 [native/codec.c](native/codec.c) isolates FFmpeg layout details.

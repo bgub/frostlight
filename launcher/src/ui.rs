@@ -1,5 +1,3 @@
-#[cfg(apple_session)]
-pub(super) mod password;
 use super::*;
 use std::fs;
 #[derive(Clone, Copy)]
@@ -206,7 +204,7 @@ impl Palette {
             let pinned = if r.action.main_display() {
                 desktop_pin::pinned(&settings::data(), m)
             } else {
-                remote::entry(&settings::data(), m, m.id == self.saved.default, &r.bundle).is_file()
+                remote::entry(&settings::data(), m, &r.bundle).is_file()
             };
             pane = pane.child(text(desc, t.sub, 13.).max_w_full()).child(
                 line()

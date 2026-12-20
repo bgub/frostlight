@@ -17,27 +17,23 @@ pub(super) enum Target {
 }
 
 impl Target {
-    pub(super) fn app_id(&self, m: &Machine, legacy: bool) -> String {
+    pub(super) fn app_id(&self, m: &Machine) -> String {
         match self {
             Self::Desktop => format!("frostlight-desktop-{}", m.id),
             Self::Pinned(bundle) => {
-                if legacy {
-                    format!("beam-remote-{bundle}")
+                let apps = crate::settings::data().join("applications");
+                let pin = m.pin_id(bundle);
+                let mirror = m.mirror_id(bundle);
+                if !apps.join(format!("{pin}.desktop")).is_file()
+                    && apps.join(format!("{mirror}.desktop")).is_file()
+                {
+                    mirror
                 } else {
-                    let apps = crate::settings::data().join("applications");
-                    let pin = m.pin_id(bundle);
-                    let mirror = m.mirror_id(bundle);
-                    if !apps.join(format!("{pin}.desktop")).is_file()
-                        && apps.join(format!("{mirror}.desktop")).is_file()
-                    {
-                        mirror
-                    } else {
-                        pin
-                    }
+                    pin
                 }
             }
             Self::Window(window) => window
-                .identity(m, legacy)
+                .identity(m)
                 .unwrap_or_else(|_| format!("frostlight-window-{}-{}", m.id, window.id)),
         }
     }
@@ -53,7 +49,6 @@ impl Target {
 #[derive(Default)]
 pub(super) struct Options {
     pub(super) machine: Machine,
-    pub(super) legacy: bool,
     pub(super) target: Target,
     owner: Option<i32>,
     pub(super) companion: bool,
@@ -65,54 +60,26 @@ pub(super) struct Options {
     pattern: bool,
     size: Option<Size>,
     privacy_override: Option<bool>,
-    quic_override: Option<bool>,
-    pub(super) check_console: bool,
 }
 impl Options {
-    pub(super) fn sign_in(&self) -> Option<std::process::Command> {
-        // A reconnect can offer sign-in only for the same opt-in app sessions.
-        if !self.machine.allows_apple_session()
-            || self.bench
-            || !crate::settings::config()
-                .with_file_name("apple-session-mac-mini")
-                .is_file()
-        {
+    pub(super) fn unlock_command(&self) -> Option<std::process::Command> {
+        if self.machine.settings.view_only || self.privacy() || self.bench {
             return None;
         }
-        let helper = std::env::current_exe()
-            .ok()?
-            .with_file_name("frostlight-session");
-        let mut cmd = std::process::Command::new(helper);
-        cmd.arg("ensure");
+        let argv = self.machine.settings.unlock_command.as_deref()?;
+        let (program, args) = argv.split_first()?;
+        if program.is_empty() {
+            return None;
+        }
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(args);
         Some(cmd)
-    }
-    fn ensure_apple_session(&mut self) -> Result<()> {
-        let Some(mut cmd) = self.sign_in() else {
-            return Ok(());
-        };
-        let mirror = matches!(self.target, Target::Pinned(_));
-        if let Some(result) = self.machine.managed_ensure(mirror) {
-            self.check_console = result?;
-            return Ok(());
-        }
-        if mirror {
-            cmd.arg("--mirror");
-        }
-        let result = cmd
-            .stderr(std::process::Stdio::inherit())
-            .output()
-            .context("Start the Frostlight Apple session helper")?;
-        ensure!(result.status.success(), "Apple session did not start");
-        self.check_console = result.stdout == b"CHECK_CONSOLE\n";
-        Ok(())
     }
     pub(super) fn privacy(&self) -> bool {
         self.machine.settings.privacy
     }
     pub(super) fn quic(&self) -> bool {
-        self.quic_override.unwrap_or_else(|| {
-            self.machine.settings.quic || std::env::var("FROSTLIGHT_QUIC").as_deref() == Ok("1")
-        })
+        std::env::var("FROSTLIGHT_TRANSPORT").as_deref() != Ok("ssh")
     }
     pub(super) fn launcher_args(&self, bundle: &str) -> Vec<String> {
         LaunchIntent {
@@ -146,9 +113,6 @@ impl Options {
         if let Some(private) = self.privacy_override {
             cmd.arg(if private { "--private" } else { "--no-private" });
         }
-        if let Some(quic) = self.quic_override {
-            cmd.arg(if quic { "--quic" } else { "--no-quic" });
-        }
         if self.machine.settings.view_only {
             cmd.arg("--view-only");
         }
@@ -167,10 +131,6 @@ impl Options {
                 "--private" | "--no-private" => {
                     settings.privacy = arg == "--private";
                     self.privacy_override = Some(settings.privacy);
-                }
-                "--quic" | "--no-quic" => {
-                    settings.quic = arg == "--quic";
-                    self.quic_override = Some(settings.quic);
                 }
                 _ if matches!(self.target, Target::Pinned(_)) => {
                     bail!("Expected one app identifier")
@@ -210,7 +170,7 @@ impl Options {
                     ensure!((1..=100).contains(&settings.mbps), "Expected 1–100 Mbps");
                 }
                 _ => bail!(
-                    "frostlight [--machine HOST] [list | pick | app NAME | window ID | desktop] [--no-resize] [--view-only] [--no-clipboard] [--private | --no-private] [--quic | --no-quic] [--main | --virtual] [--window] [--mute] [--keyboard] [--cursor-percent N] [--bench | --bench-pattern] [--size WxH] [--mbps N]"
+                    "frostlight [--machine HOST] [list | pick | app NAME | window ID | desktop] [--no-resize] [--view-only] [--no-clipboard] [--private | --no-private] [--main | --virtual] [--window] [--mute] [--keyboard] [--cursor-percent N] [--bench | --bench-pattern] [--size WxH] [--mbps N]"
                 ),
             }
         }
@@ -298,7 +258,6 @@ fn parse_resolved(
     let machine = saved.resolve(selector.as_deref())?.clone();
     let mut args = args.into_iter().peekable();
     let mut opts = Options {
-        legacy: machine.id == saved.default,
         machine,
         ..Default::default()
     };
@@ -307,13 +266,8 @@ fn parse_resolved(
         Some("remote") => {
             let bundle = args.next().context("Missing app identifier")?;
             ensure!(valid(&bundle), "Expected one app identifier");
-            opts.legacy &= selector.is_none()
-                && crate::settings::data()
-                    .join(format!("applications/beam-remote-{bundle}.desktop"))
-                    .is_file();
             opts.target = Target::Pinned(bundle);
             let mut opts = opts.flags(args)?;
-            opts.ensure_apple_session()?;
             opts.machine.settings.windowed = true;
             return Ok(Some(opts));
         }
@@ -352,9 +306,6 @@ fn parse_resolved(
         });
         opts.machine.settings.windowed = true;
         return Ok(Some(opts));
-    }
-    if matches!(request, Request::App(_) | Request::Window(_)) {
-        opts.ensure_apple_session()?;
     }
     let windows = apps::windows(&opts.machine)?;
     let Some(window) = select_window(request, opts.owner, windows, |choices| {
@@ -505,7 +456,6 @@ mod tests {
         assert!(
             apps::resolve(
                 &Machine::default(),
-                false,
                 "org.example.Mail",
                 &mut &b"CHOOSE\n"[..]
             )?
@@ -519,7 +469,6 @@ mod tests {
             assert!(
                 apps::resolve(
                     &Machine::default(),
-                    false,
                     "org.example.Mail",
                     &mut bad.as_bytes()
                 )
@@ -539,7 +488,7 @@ mod tests {
         let primary = || panic!("window requests must not query the desktop");
         assert_eq!(o.request(primary)?, "mirror org.example.Mail 20");
         let mut wire = &b"TARGET\t12\t34\tMail\tInbox\nFROST2 800 600 1 400 300 0\n"[..];
-        let w = apps::resolve(&Machine::default(), false, bundle, &mut wire)?.unwrap();
+        let w = apps::resolve(&Machine::default(), bundle, &mut wire)?.unwrap();
         assert_eq!(wire, b"FROST2 800 600 1 400 300 0\n");
         assert_eq!(w.label(), "Mail — Inbox");
         o.target = Target::Window(w);
@@ -729,5 +678,30 @@ mod tests {
             "window 2580 1315 20 private"
         );
         Ok(())
+    }
+
+    #[test]
+    fn unlock_hook_respects_mode_restrictions() {
+        let mut o = Options::default();
+        assert!(o.unlock_command().is_none());
+        o.machine.settings.unlock_command = Some(vec![]);
+        assert!(o.unlock_command().is_none());
+        o.machine.settings.unlock_command = Some(vec!["".into()]);
+        assert!(o.unlock_command().is_none());
+        o.machine.settings.unlock_command = Some(vec!["/usr/local/bin/unlock-mac".into(), "--wait".into()]);
+        let cmd = o.unlock_command().unwrap();
+        assert_eq!(cmd.get_program(), "/usr/local/bin/unlock-mac");
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            vec![std::ffi::OsStr::new("--wait")]
+        );
+        o.machine.settings.view_only = true;
+        assert!(o.unlock_command().is_none());
+        o.machine.settings.view_only = false;
+        o.machine.settings.privacy = true;
+        assert!(o.unlock_command().is_none());
+        o.machine.settings.privacy = false;
+        o.bench = true;
+        assert!(o.unlock_command().is_none());
     }
 }

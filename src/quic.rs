@@ -45,9 +45,9 @@ use tokio::{
 
 const MAX_CONTROL_FRAME: usize = 64 * 1024;
 #[cfg(target_os = "macos")]
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(1500);
 #[cfg(any(target_os = "linux", test))]
-const CONNECT_TIMEOUT: Duration = Duration::from_millis(2500);
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(800);
 
 // Stream kinds sent as a 1-byte header on host -> viewer uni-streams.
 const UNI_VIDEO: u8 = b'V';
@@ -512,6 +512,7 @@ where
         {
             let mut guard = ctrl_send.lock().await;
             let _ = guard.finish();
+            let _ = tokio::time::timeout(Duration::from_secs(1), guard.stopped()).await;
         }
         ctrl_rx_task.abort();
         xfer_rx_task.abort();
@@ -938,17 +939,19 @@ mod tests {
         assert_eq!(vid_bytes, CHUNK + 17);
         assert_eq!(audio_ids, vec![1, 2, 3]); // gap (1,2,4) rewritten monotonically to (1,2,3)!
 
-        // Verify host worker received all reverse commands cleanly without splicing.
+        // Verify host worker received all reverse commands cleanly without splicing
+        // before shutting down the client side of the QUIC bridge.
         host_send.join().unwrap()?;
-        let _ = v_write.shutdown(Shutdown::Both);
-        drop(v_read);
         let mut hr = BufReader::new(host_worker);
         let mut seen_ping = false;
         let mut seen_ack = false;
         let mut seen_x = false;
         let mut seen_commit = false;
         let mut line = String::new();
-        while hr.read_line(&mut line)? > 0 {
+        while !(seen_ping && seen_ack && seen_x && seen_commit) {
+            line.clear();
+            let n = hr.read_line(&mut line)?;
+            ensure!(n > 0, "host_worker closed before all reverse commands arrived");
             if line == "PING 1\n" {
                 seen_ping = true;
             } else if line == "A 1 4200\n" {
@@ -962,9 +965,10 @@ mod tests {
                 assert!(seen_x, "COMMIT arrived before X chunk");
                 seen_commit = true;
             }
-            line.clear();
         }
-        assert!(seen_ping && seen_ack && seen_x && seen_commit);
+        let _ = v_write.shutdown(Shutdown::Both);
+        drop(v_read);
+        drop(hr);
 
         assert!(matches!(server_thread.join().unwrap()?, ServeOutcome::Done));
         Ok(())

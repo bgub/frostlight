@@ -421,7 +421,6 @@ impl Palette {
                         // Icon lookup is optional. It must never block a launch on failure.
                         let _ = machine.mirror_identity(
                             &settings::data(),
-                            false,
                             &b,
                             &app.name,
                             &icon.bytes,
@@ -491,7 +490,7 @@ impl Palette {
             let Some(app) = self.states[&m.id].catalog.apps.get(&r.bundle) else {
                 return;
             };
-            remote::pin(m, m.id == self.saved.default, &r.bundle, app)
+            remote::pin(m, &r.bundle, app)
         };
         self.message = match result {
             Ok(true) => "Added to launcher".into(),
@@ -656,17 +655,6 @@ fn run_palette(saved: Machines, args: LaunchArgs) -> bool {
 fn main() -> anyhow::Result<()> {
     let mut args = env::args().skip(1).peekable();
     match args.peek().map(String::as_str) {
-        Some("--build-profile") => {
-            println!("{}", if cfg!(apple_session) { "full" } else { "core" });
-            return Ok(());
-        }
-        Some("--password") => {
-            #[cfg(not(apple_session))]
-            anyhow::bail!("Apple sign-in is unavailable in this build");
-            #[cfg(apple_session)]
-            return ui::password::open()
-                .map_err(|err| anyhow::anyhow!("Frostlight sign-in unavailable: {err}"));
-        }
         Some("--help" | "-h") => {
             println!("frostlight launcher [--machine HOST] [--private | --no-private] [--windows | --machines | BUNDLE | --choose BUNDLE]
 {ADD_HELP}

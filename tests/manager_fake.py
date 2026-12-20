@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Stand-ins for ssh, systemctl and frostlight-session. Never forward a command."""
+"""Stand-ins for ssh and systemctl. Never forward a command."""
 import json
 import os
 from pathlib import Path
@@ -80,6 +80,9 @@ def serve():
 def stream(request):
     # Even a control request receives a read-only greeting. No input is accepted.
     if request.startswith(("wire2 view mirror ", "wire2 control mirror ")):
+        if flag("locked-initial"):
+            send(b"FAIL2 locked Synthetic lock\n")
+            return
         send(b"TARGET\t42\t7\tPattern\tSynthetic\n")
     elif not request.startswith(("wire2 view window 42 7 ", "wire2 control window 42 7 ")):
         raise ValueError(request)
@@ -131,7 +134,10 @@ def ssh():
         with socket.socket(socket.AF_UNIX) as check:
             check.settimeout(1)
             check.connect(path)
-    if request.startswith("wire2 "):
+    if request.startswith("quic wire2 "):
+        send(b"QUIC_UNAVAILABLE\n")
+        stream(request.removeprefix("quic "))
+    elif request.startswith("wire2 "):
         stream(request)
     elif request == "capabilities":
         send(b"OLD\n" if flag("no-private") else b"FROST2\n")
@@ -148,16 +154,6 @@ def main():
         if "is-active" in ARGS:
             return 3
         return 0 if "start" in ARGS and flag("start-service") else 1
-    if name == "frostlight-session":
-        if ARGS == ["ensure", "--mirror"]:
-            if flag("hold-helper"):
-                time.sleep(60)
-            time.sleep(.4)  # overlap the two clients
-            print("CHECK_CONSOLE")
-            return 0
-        if ARGS == ["status"]:
-            print("Mac locked. Frostlight session inactive")
-            return 0
     return 1
 
 

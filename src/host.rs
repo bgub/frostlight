@@ -19,7 +19,6 @@ use std::{
 
 unsafe extern "C" {
     fn frostlightSetup();
-    fn frostlightLoginFocus(seconds: u32);
     fn frostlightPrivacyHelper() -> !;
     fn frostlightPrivacyHeartbeat();
     fn frostlightPrivacyReady() -> bool;
@@ -168,6 +167,15 @@ unsafe extern "C" fn frostlightSend(ptr: *const u8, len: usize) {
     }
 }
 #[unsafe(no_mangle)]
+unsafe extern "C" fn frostlightRecord(kind: u32, ptr: *const u8, len: usize) {
+    let bytes = if len == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(ptr, len) }
+    };
+    OUTPUT.get().unwrap().record(kind.to_be_bytes(), bytes);
+}
+#[unsafe(no_mangle)]
 unsafe extern "C" fn frostlightMedia(
     ptr: *const u8,
     len: usize,
@@ -290,7 +298,7 @@ extern "C" fn frostlightRead(screen: u32, allowed: bool) {
                         input.apply(Command::Key(9, down, false, crate::protocol::COMMAND), emit);
                     }
                 } else {
-                    send(b"NAK1");
+                    out.record(crate::protocol::wire::NAK, &[]);
                 }
             }
             Action::Command(cmd) => match cmd {
@@ -432,12 +440,6 @@ pub fn run() -> Result<()> {
             unsafe { frostlightSetup() };
             // A running process may still see the previous macOS privacy grant.
             let _ = service::retire();
-            Ok(())
-        }
-        [command, seconds] if command == "--login-focus" => {
-            let seconds = seconds.parse::<u32>()?;
-            ensure!(seconds <= 60, "Expected 0–60 seconds");
-            unsafe { frostlightLoginFocus(seconds) };
             Ok(())
         }
         [command] if command == "--privacy-helper" => unsafe { frostlightPrivacyHelper() },

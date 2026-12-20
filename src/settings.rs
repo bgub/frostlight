@@ -39,7 +39,8 @@ pub struct Settings {
     pub previews: bool,
     pub clipboard: bool,
     pub privacy: bool,
-    pub quic: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlock_command: Option<Vec<String>>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -57,7 +58,7 @@ impl Default for Settings {
             previews: true,
             clipboard: true,
             privacy: false,
-            quic: false,
+            unlock_command: None,
         }
     }
 }
@@ -279,7 +280,6 @@ impl Machine {
     pub fn mirror_identity(
         &self,
         root: &std::path::Path,
-        legacy: bool,
         bundle: &str,
         app: &str,
         icon: &[u8],
@@ -289,10 +289,6 @@ impl Machine {
         let pinned = self.pin_id(bundle);
         if apps.join(format!("{pinned}.desktop")).is_file() {
             return Ok(pinned);
-        }
-        let old = format!("beam-remote-{bundle}");
-        if legacy && apps.join(format!("{old}.desktop")).is_file() {
-            return Ok(old);
         }
         let id = self.mirror_id(bundle);
         if self.settings.privacy {

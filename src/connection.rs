@@ -109,24 +109,6 @@ impl Machine {
         client::query(self, request).map(query_reply)
     }
 
-    // Both peers check eligibility. The helper still requires explicit opt-in.
-    pub(crate) fn allows_apple_session(&self) -> bool {
-        cfg!(apple_session)
-            && self.host == "mac-mini"
-            && !self.settings.view_only
-            && !self.settings.privacy
-    }
-
-    // Only the viewer can request sign-in. A lost reply must never cause
-    // a second, direct attempt.
-    #[allow(dead_code)]
-    pub fn managed_ensure(&self, mirror: bool) -> Option<Result<bool>> {
-        if !self.allows_apple_session() {
-            return None;
-        }
-        client::ensure_apple(self, mirror)
-    }
-
     #[allow(dead_code)]
     pub fn connection_lost(&self) {
         if !self.settings.privacy {
@@ -135,26 +117,15 @@ impl Machine {
     }
 
     pub fn ssh(&self, request: &str) -> Result<Command> {
-        self.stream_ssh(request, false, false)
+        self.stream_ssh(request, false)
     }
 
-    pub fn stream_ssh(
-        &self,
-        request: &str,
-        check_console: bool,
-        reconnect: bool,
-    ) -> Result<Command> {
+    pub fn stream_ssh(&self, request: &str, reconnect: bool) -> Result<Command> {
         ensure!(destination(&self.host), "Invalid SSH destination");
         ensure!(
             request.split(' ').all(|s| valid(s) || s == "-1"),
             "Invalid frostlight request"
         );
-        let guard = if check_console {
-            ensure!(self.host == "mac-mini", "Invalid Apple session host");
-            r#"test "$(~/.local/lib/frostlight/console --mirror-ready)" = READY || { echo 'FAIL2 locked Apple session unavailable'; exit 1; }; "#
-        } else {
-            ""
-        };
         // A direct query is already a fallback. A retry must also be able
         // to escape a stalled pre-suspend master.
         let path = if reconnect
@@ -170,7 +141,7 @@ impl Machine {
             )
         };
         let mut ssh = transport(&self.host, path.as_deref(), false);
-        ssh.arg(format!("{guard}{BRIDGE} {request}"));
+        ssh.arg(format!("{BRIDGE} {request}"));
         Ok(ssh)
     }
 }
@@ -197,7 +168,7 @@ fn retries_and_unconfigured_hosts_open_an_independent_connection() -> Result<()>
         ..Default::default()
     };
     for retry in [false, true] {
-        let cmd = machine.stream_ssh("wire2 control window 7", false, retry)?;
+        let cmd = machine.stream_ssh("wire2 control window 7", retry)?;
         let args: Vec<_> = cmd.get_args().collect();
         assert!(args.windows(2).any(|a| a[0] == "-S" && a[1] == "none"));
         assert!(args.iter().any(|v| *v == "-oStrictHostKeyChecking=yes"));
@@ -213,9 +184,7 @@ fn private_workers_are_independent_of_manager_lifetime() -> Result<()> {
         ..Default::default()
     };
     m.settings.privacy = true;
-    assert!(!m.allows_apple_session());
     assert!(m.managed_query("targets").is_none());
-    assert!(m.managed_ensure(true).is_none());
     for request in [
         "capabilities",
         "wire2 view mirror org.example.Pattern 20 private",
@@ -225,11 +194,6 @@ fn private_workers_are_independent_of_manager_lifetime() -> Result<()> {
         assert!(args.windows(2).any(|a| a[0] == "-S" && a[1] == "none"));
         assert!(args.contains(&std::ffi::OsStr::new("-oControlMaster=no")));
     }
-    m.settings.privacy = false;
-    m.settings.view_only = true;
-    assert!(!m.allows_apple_session());
-    m.settings.view_only = false;
-    assert_eq!(m.allows_apple_session(), cfg!(apple_session));
     Ok(())
 }
 

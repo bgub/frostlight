@@ -61,12 +61,11 @@ clipboard managers and OS sync can keep copies independently.
 
 ## Sign-in and lock
 
-The public source export omits the experimental Apple sign-in helper.
-It retains a Mac console-state header and diagnostic code. The core build
-disables automatic sign-in. Never enter a Mac password into the alpha.
-An older development service may already be sharing an unlocked console.
-Installing the alpha or closing a viewer does not terminate that service.
-End independent shares with their own controls and check the Mac in person.
+Frostlight does not include built-in Apple sign-in or password handling.
+Unlock the Mac locally, or configure an optional `unlock_command` array in
+`machines.json` to invoke your own external unlock hook when the host reports
+a locked screen. The hook never runs in view-only, private, benchmark, or
+automatically spawned companion sessions.
 
 An ordinary disconnect does not request a lock. Ordinary mirrors may
 reconnect. If you need a locked desktop, lock it explicitly and confirm

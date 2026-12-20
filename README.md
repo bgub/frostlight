@@ -46,9 +46,9 @@ The build tests and signs the app locally. No developer account is required.
    Grant **Accessibility** if you want to control apps.
 2. In **System Settings → General → Sharing**, enable **Remote Login**
    for your account only. This grants SSH shell access.
-3. Note your username and hostname. Run `./connect fingerprint` on the Mac
-   and save the SSH fingerprint. Reopen Frostlight to recheck permissions,
-   then close setup. Keep the Mac awake.
+3. Note your username and hostname. Run `./scripts/dev/connect fingerprint` on
+   the Mac and save the SSH fingerprint. Reopen Frostlight to recheck
+   permissions, then close setup. Keep the Mac awake.
 
 ### 2. Install on Linux
 
@@ -113,8 +113,8 @@ storage is reclaimed. See [Linux controls and file handling](launcher/LINUX.md).
 
 Ordinary mirrors can reconnect after a network interruption. Closing the
 viewer doesn't lock the Mac. [Privacy mode](PRIVACY.md) is an experimental
-visual curtain with failure modes. Native Apple sign-in is experimental
-and excluded from this alpha. Unlock the Mac locally.
+visual curtain with failure modes. Unlock the Mac locally (or configure an
+optional `unlock_command` hook in `machines.json`).
 
 ## If something goes wrong
 
@@ -129,8 +129,7 @@ and excluded from this alpha. Unlock the Mac locally.
 
 ## Learn more
 
-- [Tray](docs/tray.md), [upgrading an older installation](docs/migration.md)
-  and [technical overview](ARCHITECTURE.md)
+- [Tray](docs/tray.md) and [technical overview](ARCHITECTURE.md)
 - [Contributing and tests](CONTRIBUTING.md) and [alpha source export](docs/source.md)
 
 ## License

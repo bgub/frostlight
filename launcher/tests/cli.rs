@@ -1,35 +1,3 @@
-#[cfg(not(apple_session))]
-#[test]
-fn password_is_rejected_before_graphical_startup() {
-    let result = std::process::Command::new(env!("CARGO_BIN_EXE_frostlight-launcher"))
-        .env_clear()
-        .arg("--password")
-        .output()
-        .unwrap();
-    assert_eq!(result.status.code(), Some(1));
-    assert_eq!(
-        result.stderr,
-        b"Error: Apple sign-in is unavailable in this build\n"
-    );
-    assert!(result.stdout.is_empty());
-}
-#[test]
-fn build_profile_without_session() {
-    let result = std::process::Command::new(env!("CARGO_BIN_EXE_frostlight-launcher"))
-        .env_clear()
-        .arg("--build-profile")
-        .output()
-        .unwrap();
-    assert!(result.status.success());
-    let expected = if cfg!(apple_session) {
-        "full\n"
-    } else {
-        "core\n"
-    };
-    assert_eq!(result.stdout, expected.as_bytes());
-    assert!(result.stderr.is_empty());
-}
-
 #[test]
 fn terminal_setup_and_picker_handoffs() -> anyhow::Result<()> {
     use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};

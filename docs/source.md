@@ -18,9 +18,8 @@ It rejects symlinks and requires a new directory outside the checkout.
 Files become 0755 if owner-executable, otherwise 0644. Use `list -0` for
 NUL-delimited UTF-8 paths. CI also checks the public commit against this list.
 
-Keep the two lockfiles, packaging tools, CI and tests in the export. The
-Mac build needs `apple-session/ConsoleSession.h`. The experimental sign-in
-client, local benchmarks, notes and build outputs stay private. Review the
+Keep the two lockfiles, packaging tools, CI and tests in the export. Local
+benchmarks, notes and build outputs stay private. Review the
 [licensing notes](licensing.md) and contents manually before sharing.
 
 ## Reproduce the archive

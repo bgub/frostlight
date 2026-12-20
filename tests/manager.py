@@ -6,17 +6,11 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import sys
 import time
 import unittest
 
 from manager_fixture import BUNDLE, ID, Lab, until
-
-PROFILE = os.environ.get(
-    "FROSTLIGHT_TEST_PROFILE",
-    "full" if (Path(__file__).resolve().parents[1] / "apple-session/Cargo.toml").is_file() else "core",
-)
-if PROFILE not in ("full", "core"):
-    raise ValueError("Expected FROSTLIGHT_TEST_PROFILE=core or full")
 
 
 class Connections(unittest.TestCase):
@@ -28,14 +22,8 @@ class Connections(unittest.TestCase):
         return self.lab.events("ssh", request="resident")
 
     def streams(self):
-        return [e for e in self.lab.events("ssh") if e["request"].startswith("wire2 ")]
-
-    def test_build_profile_without_session(self):
-        result = subprocess.run([self.lab.exe, "--build-profile"], env={}, capture_output=True,
-                                check=True, timeout=3)
-        self.assertEqual(result.stdout, (PROFILE + "\n").encode())
-        self.assertFalse(result.stderr)
-        self.assertFalse(self.lab.events("ssh"))
+        return [e for e in self.lab.events("ssh")
+                if e["request"].startswith(("quic wire2 ", "wire2 "))]
 
     def test_decoder_probe_without_session(self):
         result = subprocess.run([self.lab.exe, "--test"], env={}, capture_output=True,
@@ -64,7 +52,6 @@ class Connections(unittest.TestCase):
     def test_lifecycle_and_retry(self):
         lab = self.lab
         lab.serve()
-        self.assertEqual(lab.status()["apple"], "disabled")
         master, = self.masters()
         self.assertTrue(Path(master["path"]).is_relative_to(lab.runtime))
         self.assertTrue(Path(master["path"]).is_socket())
@@ -74,9 +61,9 @@ class Connections(unittest.TestCase):
         lab.launch()
         first, retry = self.streams()
         self.assertEqual(first["path"], master["path"])
-        self.assertEqual(first["request"], f"wire2 view mirror {BUNDLE} 20")
+        self.assertEqual(first["request"], f"quic wire2 view mirror {BUNDLE} 20")
         self.assertEqual(retry["path"], "none")
-        self.assertEqual(retry["request"], "wire2 view window 42 7 20")
+        self.assertEqual(retry["request"], "quic wire2 view window 42 7 20")
         for call in lab.events("ssh"):
             for option in ("BatchMode=yes", "StrictHostKeyChecking=yes",
                            "ForwardAgent=no", "ClearAllForwardings=yes"):
@@ -140,7 +127,8 @@ class Connections(unittest.TestCase):
 
     def test_interrupted_retry_then_lock_keeps_window(self):
         lab = self.lab
-        self.apple()
+        lab.configure("studio", view_only=False)
+        lab.serve()
         for name in ("drop", "partial", "locked"):
             (lab.root / name).touch()
         lab.launch()
@@ -148,10 +136,8 @@ class Connections(unittest.TestCase):
         self.assertIn(" mirror ", initial["request"])
         self.assertEqual(len(retries), 3)
         for retry in retries:
-            self.assertEqual(retry["request"], "wire2 control window 42 7 20")
+            self.assertEqual(retry["request"], "quic wire2 control window 42 7 20")
             self.assertEqual(retry["path"], "none")
-            self.assertNotIn("--mirror-ready", retry["args"][-1])
-        self.assertEqual(len(self.helpers()), int(PROFILE == "full"))
 
     def test_per_machine_routing(self):
         lab = self.lab
@@ -268,8 +254,7 @@ class Connections(unittest.TestCase):
 
     def test_missing_optional_services_and_renderer(self):
         lab = self.lab
-        for helper in ("systemctl", "frostlight-session"):
-            (lab.bin / helper).unlink()
+        (lab.bin / "systemctl").unlink()
         lab.env.update(SDL_AUDIO_DRIVER="missing", SDL_RENDER_DRIVER="missing",
                        XDG_CURRENT_DESKTOP="GNOME")
         for runtime in (True, False):
@@ -307,7 +292,7 @@ class Connections(unittest.TestCase):
             self.assertEqual(result.stderr.count("First frame presented"), 2)
             initial, retry = self.streams()
             self.assertIn(" mirror ", initial["request"])
-            self.assertEqual(retry["request"], "wire2 view window 42 7 20")
+            self.assertEqual(retry["request"], "quic wire2 view window 42 7 20")
 
     @unittest.skipUnless(os.environ.get("FROSTLIGHT_TEST_WESTON") == "1", "requires Weston")
     def test_headless_wayland(self):
@@ -370,76 +355,29 @@ class Connections(unittest.TestCase):
         self.assertEqual(self.streams()[0]["path"], "none")
         self.assertFalse(lab.events("resident", op="targets"))
 
-    def apple(self):
-        self.lab.configure("mac-mini", view_only=False)
-        (self.lab.config / "apple-session-mac-mini").touch()
-        self.lab.serve()
-        self.assertFalse(self.helpers())
-        expected = "inactive" if PROFILE == "full" else "unsupported"
-        self.assertEqual(self.lab.status()["apple"], expected)
-
-    def helpers(self):
-        return [e for e in self.lab.events("frostlight-session") if e["args"][0] == "ensure"]
-
-    def test_view_only_never_requests_sign_in(self):
+    def test_unlock_command_on_locked_host(self):
         lab = self.lab
-        lab.configure("mac-mini", view_only=False)
-        (lab.config / "apple-session-mac-mini").touch()
+        script = (
+            "from pathlib import Path; import os; "
+            "p = Path(os.environ['HOME']); "
+            "(p / 'locked-initial').unlink(missing_ok=True); "
+            "open(p / 'unlocks', 'a').write('unlocked\\n')"
+        )
+        lab.configure("studio", view_only=False, unlock_command=[sys.executable, "-c", script])
         lab.serve()
-        lab.cli("window", "42", "--owner", "7", "--view-only")
-        lab.configure("mac-mini")
+        (lab.root / "locked-initial").touch()
         lab.launch()
-        for op in ("mirror", "ensure"):
-            self.assertEqual(lab.rpc(op), (b"-", b""))
-        self.assertFalse(self.helpers())
-        self.assertTrue(all("wire2 view " in e["request"] for e in self.streams()))
-
-    @unittest.skipUnless(PROFILE == "core", "core build only")
-    def test_stale_opt_in_and_helper_are_inert(self):
-        self.apple()
-        lab = self.lab
-        for op in ("mirror", "ensure"):
-            self.assertEqual(lab.rpc(op), (b"-", b""))
-        lab.launch()
-        lab.stop()
-        lab.env["FROSTLIGHT_MANAGER"] = "0"
-        lab.launch()
-        self.assertFalse(lab.events("frostlight-session"))
-        self.assertFalse(lab.events("systemctl"))
-        for stream in self.streams():
-            self.assertNotIn("--mirror-ready", stream["args"][-1])
-
-    @unittest.skipUnless(PROFILE == "full", "requires optional Apple integration")
-    def test_concurrent_launch(self):
-        self.apple()
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            list(pool.map(lambda _: self.lab.launch(), range(2)))
-        helper, = self.helpers()
-        self.assertEqual(helper["args"], ["ensure", "--mirror"])
-        master, = self.masters()
-        streams = self.streams()
-        self.assertEqual(len({e["pid"] for e in streams}), 2)
-        for stream in streams:
-            self.assertEqual(stream["path"], master["path"])
-            self.assertIn("--mirror-ready", stream["args"][-1])
-
-    @unittest.skipUnless(PROFILE == "full", "requires optional Apple integration")
-    def test_stop_during_sign_in(self):
-        self.apple()
-        lab = self.lab
-        (lab.root / "hold-helper").touch()
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            launch = pool.submit(lab.launch, expect_error=True)
-            helper, = until(self.helpers)
-            lab.stop()
-            self.assertIn(b"Error", launch.result())
-        self.assertFalse(Path(f"/proc/{helper['pid']}").exists())
-        self.assertEqual(len(self.helpers()), 1)
-        self.assertFalse(self.streams())
+        self.assertEqual((lab.root / "unlocks").read_text().splitlines(), ["unlocked"])
+        self.assertEqual(len(self.streams()), 2)
+        # Private and view-only sessions must never invoke the unlock hook.
+        (lab.root / "locked-initial").touch()
+        self.assertIn(b"Wake and unlock", lab.launch("--private", expect_error=True))
+        self.assertEqual((lab.root / "unlocks").read_text().splitlines(), ["unlocked"])
 
     def test_private(self):
         lab = self.lab
-        self.apple()
+        lab.configure("studio", view_only=False)
+        lab.serve()
         (lab.root / "no-private").touch()
         self.assertIn(b"private", lab.launch("--private", expect_error=True))
         self.assertFalse(self.streams())
@@ -453,7 +391,6 @@ class Connections(unittest.TestCase):
         self.assertFalse(lab.events("resident", op="targets"))
         self.assertEqual([row["path"] for row in lab.events("ssh", request="capabilities")],
                          ["none", "none"])
-        self.assertFalse(self.helpers())
         self.assertFalse((lab.root / "cache/frostlight/windows").exists())
         self.assertFalse((lab.root / "data/applications").exists())
 

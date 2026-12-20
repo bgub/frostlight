@@ -58,10 +58,9 @@ class Lab:
         self.sock = self.runtime / "frostlight/manager.sock"
         self.bin = root / ".local/lib/frostlight"
         self.bin.mkdir(parents=True)
-        # current_exe() must resolve beside the fake Apple helper.
         self.exe = self.bin / "frostlight"
         shutil.copy2(binary, self.exe)
-        for name in ("ssh", "systemctl", "frostlight-session"):
+        for name in ("ssh", "systemctl"):
             (self.bin / name).symlink_to(Path(__file__).resolve().with_name("manager_fake.py"))
         (self.bin / "timeout").symlink_to("/usr/bin/timeout")
         self.env = dict(
@@ -133,8 +132,10 @@ class Lab:
             self.env.update(DISPLAY=f":{number}", XAUTHORITY=str(auth))
             yield
 
-    def configure(self, host, *, view_only=True):
+    def configure(self, host, *, view_only=True, unlock_command=None):
         settings = dict(view_only=view_only, muted=True, clipboard=False, resize=False)
+        if unlock_command is not None:
+            settings["unlock_command"] = unlock_command
         machine = dict(id=ID, host=host, settings=settings)
         tmp = self.config / "new"
         tmp.write_text(json.dumps(dict(default=ID, machines=[machine])))

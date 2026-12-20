@@ -18,14 +18,14 @@ LOCKS = {
 }
 REQUIRED = {
     *LOCKS, "Cargo.toml", "launcher/Cargo.toml", "launcher/xattr-compat/src/lib.rs",
-    "build_profile.rs", "launcher/build.rs", "apple-session/ConsoleSession.h",
-    "launcher/xattr-compat/Cargo.toml", "launcher/tests/core.rs",
+    "launcher/xattr-compat/Cargo.toml", "launcher/tests/cli.rs",
     "SECURITY.md", "PRIVACY.md", "docs/licensing.md", "THIRD_PARTY_NOTICES.md",
     "scripts/alpha-source", "scripts/alpha-source.files", "scripts/release-preflight",
     "tests/test_release_preflight.py", "tests/check-bridge", "tests/install-linux",
-    "tests/tray", "tests/manager.py", "tests/privacy.c", "tests/privacy-session.m",
-    "tests/clipboard.m", "src/viewer/outbound/pacing_tests/ssh.rs", "tests/doctor",
-    "tests/manager_fake.py", "tests/manager_fixture.py", "tests/test_alpha_source.py",
+    "tests/run-mac", "tests/tray", "tests/manager.py", "tests/privacy.c",
+    "tests/privacy-session.m", "tests/clipboard.m", "src/viewer/outbound/pacing_tests/ssh.rs",
+    "tests/doctor", "tests/manager_fake.py", "tests/manager_fixture.py",
+    "tests/test_alpha_source.py",
 }
 OPUS_COPYING = "01e1167d54a096d123cf6dfbbeb19587278845c6481d2d66d545669846079551"
 MPL_TEXT = "3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04"
@@ -119,8 +119,7 @@ def findings(names, release):
     if release and "LICENSE" not in names:
         yield "missing project license in public manifest"
     for name in sorted(names):
-        if (EXCLUDED.search(name) or (name.lower().startswith("apple-session/") and
-                                     name != "apple-session/ConsoleSession.h")
+        if (EXCLUDED.search(name) or name.lower().startswith("apple-session/")
                 or any(rule.search(name) for rule in RULES.values())):
             yield "excluded or sensitive path in public manifest (name withheld)"
             continue

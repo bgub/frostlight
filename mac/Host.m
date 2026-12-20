@@ -11,6 +11,10 @@ unsigned frostlightStatus(void) {
 
 void sendPacket(NSData *packet) { frostlightSend(packet.bytes, packet.length); }
 
+void sendRecord(uint32_t kind, const void *bytes, size_t length) {
+    frostlightRecord(kind, bytes, length);
+}
+
 void sendGreeting(int width, int height, bool allowed, CGSize points) {
     NSString *line = [NSString stringWithFormat:@"READY %d %d %d %d %d\n", width, height, allowed,
                                                 (int)points.width, (int)points.height];
@@ -313,6 +317,8 @@ void frostlightStart(bool mainDisplay, bool bench, int w, int h, int bitrate, bo
             reservePrivacy();
             if (!privacyPreflight(NULL, &error))
                 fail(error ?: @"Privacy mode unavailable");
+        } else if (!bench && privacySessionLocked()) {
+            fail(@"macOS could not start display capture. Wake and unlock the Mac to stream the desktop.");
         } else if (!bench && (inputAllowed || !mainDisplay)) {
             requireOrdinaryLease();
         }

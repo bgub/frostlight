@@ -36,5 +36,5 @@ case "${1:-status}" in
             launchctl print "$domain/$label" | awk '/^\t(state|pid|last exit code) =/ {print}'
         else echo "frostlight Desktop is disabled"; fi
         ;;
-    *) echo "Usage: ./desktop [enable|status|disable]" >&2; exit 2 ;;
+    *) echo "Usage: ./scripts/dev/desktop [enable|status|disable]" >&2; exit 2 ;;
 esac

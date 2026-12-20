@@ -216,7 +216,7 @@ impl Output {
         if self.queue.lock().unwrap().push(h, bytes) {
             self.ready.notify_one();
         } else if matches!(h.kind, CLIP | DRAG) {
-            self.send(b"NAK1");
+            self.record(NAK, &[]);
         } else {
             // Never silently discard encoded reference frames or ACKs.
             let _ = WIRE.get().unwrap().shutdown(Shutdown::Both);
@@ -239,6 +239,29 @@ impl Output {
         {
             let _ = s.shutdown(Shutdown::Both);
         }
+    }
+    pub fn record(&self, kind: [u8; 4], data: &[u8]) {
+        if kind == END {
+            let packet = if self.started.load(Ordering::Acquire) {
+                Header {
+                    kind: END,
+                    ..Default::default()
+                }
+                .bytes()
+                .to_vec()
+            } else {
+                b"FAIL2 failed Window closed.\n".to_vec()
+            };
+            self.immediate(&packet);
+            return;
+        }
+        self.enqueue(
+            Header {
+                kind,
+                ..Default::default()
+            },
+            data,
+        );
     }
     pub fn send(&self, data: &[u8]) {
         if let Some(rest) = data.strip_prefix(b"READY ") {
@@ -263,37 +286,31 @@ impl Output {
             self.immediate(data);
             return;
         }
-        if data.starts_with(b"ERROR ") || data == b"END1" {
-            let mut msg = Vec::new();
-            let kind = if data == b"END1" {
-                END
+        if let Some(rest) = data.strip_prefix(b"ERROR ") {
+            let text = String::from_utf8_lossy(rest);
+            let code = if text.contains("Wake and unlock") {
+                "locked"
+            } else if text.starts_with("Mac display is asleep")
+                || text.starts_with("macOS could not start display capture. Wake")
+            {
+                "asleep"
+            } else if self.private {
+                "privacy"
             } else {
-                let text = String::from_utf8_lossy(&data[6..]);
-                let code = if text.contains("Wake and unlock") {
-                    "locked"
-                } else if text.starts_with("Mac display is asleep")
-                    || text.starts_with("macOS could not start display capture. Wake")
-                {
-                    "asleep"
-                } else if self.private {
-                    "privacy"
-                } else {
-                    "failed"
-                };
-                msg = format!(
-                    "{code} {}\n",
-                    text.trim()
-                        .replace(['\r', '\n'], " ")
-                        .chars()
-                        .take(116)
-                        .collect::<String>()
-                )
-                .into_bytes();
-                ERROR
+                "failed"
             };
+            let msg = format!(
+                "{code} {}\n",
+                text.trim()
+                    .replace(['\r', '\n'], " ")
+                    .chars()
+                    .take(116)
+                    .collect::<String>()
+            )
+            .into_bytes();
             let mut packet = if self.started.load(Ordering::Acquire) {
                 Header {
-                    kind,
+                    kind: ERROR,
                     len: msg.len(),
                     total: msg.len(),
                     ..Default::default()
@@ -305,23 +322,6 @@ impl Output {
             };
             packet.extend(msg);
             self.immediate(&packet);
-            return;
-        }
-        let Some(tag) = data.get(..4) else { return };
-        if matches!(tag, b"CUR2" | b"NAK1" | b"blk2" | b"win2") {
-            let kind = match tag {
-                b"NAK1" => NAK,
-                b"blk2" => BLOCKED,
-                b"win2" => CHILD_WINDOW,
-                _ => CURSOR,
-            };
-            self.enqueue(
-                Header {
-                    kind,
-                    ..Default::default()
-                },
-                &data[4..],
-            );
         }
     }
 }

@@ -1,5 +1,4 @@
 //! User-scoped control socket. The listener never waits for the Mac.
-mod apple;
 mod resident;
 #[cfg(test)]
 mod tests;
@@ -10,7 +9,6 @@ use crate::{
     settings::{Machine, Machines},
 };
 use anyhow::{Context, Result, bail, ensure};
-use apple::Ensure;
 use resident::Link;
 use std::{
     collections::HashMap,
@@ -27,7 +25,6 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
-    thread::{self, JoinHandle},
     time::Duration,
 };
 
@@ -127,8 +124,6 @@ fn readable(socket: &impl AsRawFd) -> libc::pollfd {
 struct Manager {
     saved: Machines,
     links: HashMap<String, Link>,
-    apple: Option<Ensure>,
-    status: Vec<JoinHandle<()>>,
 }
 
 fn link<'a>(
@@ -180,34 +175,18 @@ impl Manager {
         Ok(())
     }
 
-    fn summary(&mut self, socket: UnixStream) -> Result<()> {
-        self.status.retain(|task| !task.is_finished());
-        ensure!(self.status.len() < 4, "Busy");
-        let rows: Vec<_> = self
+    fn summary(&self, socket: UnixStream) {
+        let machines: Vec<_> = self
             .saved
             .machines
             .iter()
             .map(|m| {
                 let state = self.links.get(&m.id).map_or("idle", Link::state);
-                (m.id.clone(), m.host.clone(), state)
+                serde_json::json!({ "id": m.id, "host": m.host, "state": state })
             })
             .collect();
-        self.status.push(thread::Builder::new().spawn(move || {
-            let machines: Vec<_> = rows
-                .into_iter()
-                .map(|(id, host, state)| {
-                    let apple = if host == "mac-mini" {
-                        apple::status()
-                    } else {
-                        "disabled"
-                    };
-                    serde_json::json!({ "id": id, "host": host, "state": state, "apple": apple })
-                })
-                .collect();
-            let json = serde_json::json!({"machines":machines});
-            reply(socket, b'+', json.to_string().as_bytes());
-        })?);
-        Ok(())
+        let json = serde_json::json!({"machines": machines});
+        reply(socket, b'+', json.to_string().as_bytes());
     }
 
     fn handle(&mut self, socket: UnixStream, dir: &Path, request: Request) -> Result<()> {
@@ -219,7 +198,8 @@ impl Manager {
         }
         self.refresh()?;
         if op == "summary" {
-            return self.summary(socket);
+            self.summary(socket);
+            return Ok(());
         }
         if op == "reconnect" {
             for m in reconnect_targets(&self.saved, &id)? {
@@ -230,11 +210,6 @@ impl Manager {
         }
         let m = self.saved.matching(&id, &host).context("Unknown Mac")?;
         match op.as_str() {
-            "ensure" | "mirror" if m.allows_apple_session() => {
-                Ensure::join(&mut self.apple, socket, op == "mirror")?;
-                // Overlap SSH setup with an explicit sign-in.
-                let _ = link(&mut self.links, m, dir);
-            }
             "lost" => {
                 if let Some(link) = self.links.get(&id) {
                     link.send("lost", None);
@@ -248,18 +223,6 @@ impl Manager {
             _ => reply(socket, b'-', &[]),
         }
         Ok(())
-    }
-
-    fn maintain(&mut self) {
-        if Ensure::poll(&mut self.apple) {
-            for m in &self.saved.machines {
-                if m.host == "mac-mini"
-                    && let Some(link) = self.links.get(&m.id)
-                {
-                    link.send("invalidate", None);
-                }
-            }
-        }
     }
 }
 
@@ -343,16 +306,14 @@ fn serve() -> Result<()> {
         fds.clear();
         fds.push(readable(&listener));
         fds.extend(pending.iter().map(|p| readable(&p.socket)));
-        let timeout = if manager.apple.is_some() { 5 } else { 250 };
         // SAFETY: fds is contiguous and lives until poll returns.
-        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) } < 0 {
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, 250) } < 0 {
             let err = io::Error::last_os_error();
             if err.kind() == io::ErrorKind::Interrupted {
                 continue;
             }
             return Err(err.into());
         }
-        manager.maintain();
         for i in (0..pending.len()).rev() {
             if now() >= pending[i].deadline {
                 pending.swap_remove(i);
@@ -374,9 +335,6 @@ fn serve() -> Result<()> {
         {
             pending.push(client);
         }
-    }
-    for task in manager.status.drain(..) {
-        let _ = task.join();
     }
     Ok(())
 }

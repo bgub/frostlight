@@ -1,8 +1,7 @@
 # Local research, machine-specific runs and historical development notes.
 /benchmarks/
 /experiments/
-/apple-session/*
-!/apple-session/ConsoleSession.h
+/apple-session/
 /scratch-test
 /.local-notes/
 .t3-*
@@ -46,7 +45,6 @@ target/
 /frostlight
 /frostlight.new
 /frostlight-launcher
-/frostlight-session
 /render-test
 /dist/
 /release/

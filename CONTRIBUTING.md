@@ -42,7 +42,7 @@ export SDL_RENDER_DRIVER=software FROSTLIGHT_DECODER=software
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 cargo build --release --locked
-FROSTLIGHT_TEST_PROFILE=core FROSTLIGHT_TEST_WESTON=1 python3 -B tests/manager.py
+FROSTLIGHT_TEST_WESTON=1 python3 -B tests/manager.py
 ```
 
 On a non-root Linux account with Sway and Xwayland installed, also set

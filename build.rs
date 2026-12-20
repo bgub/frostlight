@@ -1,11 +1,8 @@
-mod build_profile;
-
 fn main() {
     let mut cc = cc::Build::new();
     match std::env::var("CARGO_CFG_TARGET_OS").unwrap().as_str() {
         "macos" => {
             println!("cargo:rerun-if-changed=mac");
-            println!("cargo:rerun-if-changed=apple-session/ConsoleSession.h");
             println!("cargo:rerun-if-changed=protocol.h");
             println!("cargo:rerun-if-env-changed=OPUS_PREFIX");
             let prefix = std::env::var("OPUS_PREFIX")
@@ -24,7 +21,6 @@ fn main() {
             cc.include(format!("{prefix}/include")).flag("-fobjc-arc");
             for name in [
                 "Host",
-                "LoginFocus",
                 "Setup",
                 "Audio",
                 "Input",
@@ -56,7 +52,6 @@ fn main() {
             }
         }
         "linux" => {
-            build_profile::configure(".");
             println!("cargo:rerun-if-changed=native/codec.c");
             // Use each package's matching include and link paths. Distros
             // can install FFmpeg under a versioned or multiarch prefix.

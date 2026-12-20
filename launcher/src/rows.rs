@@ -298,12 +298,6 @@ impl Settings {
                 "Blank physical Mac displays during sessions and lock the Mac on local input or disconnect. Requires a virtual display.",
                 |s| s.privacy = !s.privacy,
             ),
-            setting(
-                "QUIC transport",
-                toggle(self.quic),
-                "Use SSH-bootstrapped QUIC for streaming (unreliable audio datagrams and prioritized streams). Falls back to SSH if UDP is unavailable.",
-                |s| s.quic = !s.quic,
-            ),
         ]
     }
 }
@@ -311,7 +305,7 @@ impl Settings {
 #[test]
 fn settings_actions_follow_the_row() {
     let mut settings = Settings::default();
-    assert!(!settings.privacy && !settings.quic);
+    assert!(!settings.privacy);
     let rows = settings.rows();
     for row in rows.iter().rev() {
         let RowAction::Setting { change, .. } = row.action else {
@@ -326,7 +320,6 @@ fn settings_actions_follow_the_row() {
             && settings.keyboard
             && settings.view_only
             && settings.privacy
-            && settings.quic
     );
     assert!(settings.omarchy_shortcuts && settings.capture_shortcuts);
     assert!(!settings.resize && !settings.previews && !settings.clipboard);

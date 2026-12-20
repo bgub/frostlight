@@ -19,11 +19,11 @@ frostlight manager stop
 FROSTLIGHT_MANAGER=0 frostlight launcher
 ```
 
-Use an ID from the status output. Each machine has an `id`, SSH `host`,
-connection `state` and `apple` sharing state. Status and stop never start the
-manager. Both report an error if it isn't running. Reconnect queues a fresh
-connection to the selected Mac or all saved Macs. After changing an SSH alias,
-key or agent, reconnect to apply the change.
+Use an ID from the status output. Each machine has an `id`, SSH `host` and
+connection `state`. Status and stop never start the manager. Both report an
+error if it isn't running. Reconnect queues a fresh connection to the selected
+Mac or all saved Macs. After changing an SSH alias, key or agent, reconnect to
+apply the change.
 
 | State | Meaning |
 | --- | --- |
@@ -40,11 +40,10 @@ This leaves any existing manager running.
 
 ## Console state
 
-A connected Mac can still be locked. The alpha requires an existing,
-unlocked Mac desktop for interactive use. Unlock it locally. The `apple`
-field is retained for compatibility with experimental development builds.
-It does not prove that the desktop is unlocked. Reconnecting SSH and
-stopping the manager never sign in or lock the Mac.
+A connected Mac can still be locked. Unlock it locally, or configure an
+optional `unlock_command` array in `machines.json` to run an external unlock
+hook when the host reports a locked screen. Reconnecting SSH and stopping the
+manager never sign in or lock the Mac.
 
 ## Transport and metadata
 
@@ -78,6 +77,6 @@ stopping the manager never sign in or lock the Mac.
 ## Checks
 
 On Linux, run `cargo test --locked`. After building the release viewer,
-run `FROSTLIGHT_TEST_PROFILE=core python3 -B tests/manager.py` in the
-alpha export. It uses synthetic metadata, an offscreen video frame and
-stand-ins for SSH and systemd. No connection to a Mac is required.
+run `python3 -B tests/manager.py` in the alpha export. It uses synthetic
+metadata, an offscreen video frame and stand-ins for SSH and systemd. No
+connection to a Mac is required.

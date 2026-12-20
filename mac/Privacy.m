@@ -124,11 +124,11 @@ static CGRect virtualVisibleRect(CGDirectDisplayID virtualID) {
 static NSString *topologyErrorMessage(PrivacyTopologyStatus status) {
     switch (status) {
     case PrivacyTopologyNoVirtualDisplay:
-        return @"Privacy mode requires an active frostlight virtual display. Run ./desktop enable "
-               @"on the Mac or use --virtual --private.";
+        return @"Privacy mode requires an active frostlight virtual display. Run "
+               @"./scripts/dev/desktop enable on the Mac or use --virtual --private.";
     case PrivacyTopologyTargetIsPhysical:
-        return @"Privacy mode cannot mirror a physical display directly. Run ./desktop enable on "
-               @"the Mac or use --virtual --private.";
+        return @"Privacy mode cannot mirror a physical display directly. Run "
+               @"./scripts/dev/desktop enable on the Mac or use --virtual --private.";
     case PrivacyTopologyMirrorsVirtual:
         return @"Privacy mode requires displays to be extended, not mirrored with the virtual "
                @"display.";

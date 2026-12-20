@@ -103,9 +103,6 @@ def command(args, callback, timeout=5, detached=False):
 
 
 OPEN = ("launcher",)
-APPLE_SESSION = False  # installed profile
-CHECK = ("session", "status")
-STOP = ("session", "stop")
 
 
 class Tray:
@@ -195,7 +192,7 @@ class Tray:
         try:
             machines = json.loads(output)["machines"]
             if not isinstance(machines, list) or not all(
-                all(isinstance(m[k], str) for k in ("id", "host", "state", "apple"))
+                all(isinstance(m[k], str) for k in ("id", "host", "state"))
                 for m in machines
             ):
                 raise ValueError
@@ -224,7 +221,6 @@ class Tray:
         add("divider")
         lines = []
         states = set()
-        apple = None
         for m in self.machines or []:
             host, state = m["host"], m["state"]
             states.add(state)
@@ -232,18 +228,9 @@ class Tray:
             add(("state", m["id"]), lines[-1])
             add(("reconnect", m["id"]), f"Reconnect {host}",
                 ("manager", "reconnect", "--machine", m["id"]))
-            if host == "mac-mini":
-                apple = m["apple"]
         if not lines:
             lines.append("Manager unavailable" if self.machines is None else "No Macs configured")
             add("empty", lines[-1])
-        if APPLE_SESSION and apple not in (None, "unsupported"):
-            add("apple-divider")
-            lines.append(f"Apple sharing · mac-mini · {apple.capitalize()}")
-            add("apple", lines[-1])
-            add("check", "Check Apple session", CHECK)
-            if apple == "active":
-                add("stop", "Disconnect Apple session", STOP)
         if self.message:
             lines.append(self.message)
             add("message", self.message)
@@ -271,24 +258,17 @@ class Tray:
             command(args, self.opened, timeout=None, detached=True)
         elif action and not self.busy:
             self.busy = action
-            self.message = {CHECK: "Checking Apple session…", STOP: "Disconnecting…"}.get(
-                action, "Reconnecting…")
+            self.message = "Reconnecting…"
             self.refresh()
-            command([CLI, *action], self.finished, timeout=60 if action == STOP else 20)
+            command([CLI, *action], self.finished, timeout=20)
 
     def opened(self, output):
         if output is None:
             self.report("Could not open Frostlight")
 
     def finished(self, output):
-        action, self.busy = self.busy, None
-        if action == STOP:
-            message = "Mac locked" if output == "Mac locked" else "Lock unconfirmed. Check mac-mini."
-        elif action == CHECK:
-            message = output or "Could not check Apple session"
-        else:
-            message = "Reconnect failed" if output is None else ""
-        self.report(message)
+        self.busy = None
+        self.report("Reconnect failed" if output is None else "")
         self.poll()
 
     def report(self, message):

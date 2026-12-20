@@ -13,23 +13,11 @@ bin="$HOME/.local/bin"
 apps="$XDG_DATA_HOME/applications"
 ./install-linux
 "$bin/frostlight" --test
+test -L "$bin/frostlight"
 test -x "$bin/frostlight-launcher"
 lib="$HOME/.local/lib/frostlight"
-flag="$XDG_CONFIG_HOME/frostlight/apple-session-mac-mini"
 "$bin/frostlight" doctor --help
-if [[ -f apple-session/Cargo.toml ]]; then
-    test -x "$lib/frostlight-session"
-    "$bin/frostlight" session enable
-    test -f "$flag"
-    "$bin/frostlight" session disable
-    test ! -f "$flag"
-    rmdir "$XDG_CONFIG_HOME/frostlight"
-else
-    test ! -e "$lib/frostlight-session"
-    if "$bin/frostlight" session enable; then exit 1; fi
-    test ! -e "$flag"
-fi
-test -x "$HOME/.local/lib/frostlight/frostlight-tray"
+test -x "$lib/frostlight-tray"
 unit="$XDG_DATA_HOME/systemd/user/frostlight-manager.service"
 cmp frostlight-manager.service "$unit"
 test ! -e "$XDG_CONFIG_HOME/autostart"
@@ -39,7 +27,6 @@ test ! -s "$root/status"
 grep -F 'manager is not running' "$root/error"
 test ! -e "$XDG_RUNTIME_DIR/frostlight/manager.sock"
 grep -Fx 'viewer diagnostic' "$XDG_RUNTIME_DIR/frostlight.log"
-test "$bin/beam" -ef "$bin/frostlight"
 desktop-file-validate "$apps/frostlight.desktop"
 
 # Produce a local core archive without touching the current installation.
@@ -53,7 +40,6 @@ cmp "$lib/.install.json" "$root/before"
 )
 package=$(dirname "$root"/packages/*/install-linux)
 installer="$package/install-linux"
-test ! -e "$package/frostlight-session"
 test ! -e "$package/Cargo.toml"
 cmp LICENSE "$package/LICENSE"
 cmp THIRD_PARTY_NOTICES.md "$package/THIRD_PARTY_NOTICES.md"
@@ -64,47 +50,7 @@ if "$installer"; then exit 1; fi
 cmp "$lib/.install.json" "$root/before"
 cp "$root/backup" "$package/frostlight-drop"
 
-# Pre-receipt fixture stays independent of today's wrapper. Never execute it.
-cat > "$root/legacy" <<'LEGACY'
-#!/bin/bash
-set -u
-lib="$HOME/.local/lib/frostlight"
-if [[ ${1:-} == manager ]]; then exec "$lib/frostlight" "$@"; fi
-if [[ ${1:-} == session ]]; then
-    flag="${XDG_CONFIG_HOME:-$HOME/.config}/frostlight/apple-session-mac-mini"
-    case ${2:-status} in
-        enable) mkdir -p "$(dirname "$flag")" && touch "$flag"; exit $? ;;
-        disable) rm -f -- "$flag"; exit $? ;;
-        status|ensure|stop) exec "$lib/frostlight-session" "${2:-status}" ;;
-        *) echo 'Usage: frostlight session [enable|disable|status|ensure|stop]' >&2; exit 2 ;;
-    esac
-fi
-if [[ ${1:-} == --machine && ${3:-} == launcher ]]; then
-    set -- launcher --machine "$2" "${@:4}"
-elif [[ ${1:-} == pick && $# == 1 ]]; then
-    set -- launcher --windows
-fi
-if [[ ${1:-} == launcher ]]; then
-    shift
-    # Scope the floating rule to the palette. No global keybindings.
-    if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; then
-        hyprctl eval 'hl.window_rule({name="frostlight-palette",enabled=true,match={class="^frostlight-launcher$"},float=true,center=true,size="768 488"})' >/dev/null 2>&1 || true
-    fi
-    exec "$lib/frostlight-launcher" "$@"
-fi
-log="${XDG_RUNTIME_DIR:-$HOME/.cache}/frostlight.log"
-mkdir -p "$(dirname "$log")"
-if ! "$lib/frostlight" "$@" 2>"$log"; then
-    command -v notify-send >/dev/null && notify-send 'frostlight could not connect' "$(head -c 300 "$log")"
-    cat "$log" >&2
-    exit 1
-fi
-cat "$log" >&2
-LEGACY
-cp "$root/legacy" "$bin/frostlight"
-rm "$lib/doctor" "$lib/.install.json"
-if "$installer" --uninstall; then exit 1; fi
-test -x "$bin/frostlight"
+# Upgrade from the core package.
 "$installer"
 test -x "$lib/doctor"
 # Simulate a failure committing the receipt after the installer has swapped
@@ -128,91 +74,22 @@ def fail_commit(source, dest):
         raise OSError("simulated commit failure")
     return original(source, dest)
 
-sys.argv = ["install-files.py", "frostlight", "frostlight-launcher"]
+sys.argv = ["install-linux", "--commit", "frostlight", "frostlight-launcher"]
 with patch.object(Path, "replace", fail_commit):
     try:
-        runpy.run_path("install-files.py", run_name="__main__")
-    except OSError as error:
+        runpy.run_path("install-linux", run_name="__main__")
+    except SystemExit as error:
         assert str(error) == "simulated commit failure"
     else:
         raise AssertionError("installer did not reach the commit")
 assert before == [p.lstat().st_ino for p in paths]
 PYTEST
 
-# Reconstruct the original wrapper and menu. Include a machine-specific pin.
-rm "$bin/beam"
-sed -e '/== manager /d' -e 's/frostlight could not connect/Beam could not connect/' -e 's/frostlight/beam/g' "$root/legacy" > "$bin/beam"
-sed -e 's/Name=frostlight$/Name=Beam/' -e 's|/bin/frostlight"|/bin/beam"|g' "$apps/frostlight.desktop" > "$apps/beam.desktop"
-mkdir -p "$XDG_CONFIG_HOME/beam" "$XDG_DATA_HOME/beam/icons"
-id=0123456789abcdef
-echo '{"default":"0123456789abcdef","machines":[{"id":"0123456789abcdef","host":"studio","settings":{"mbps":8,"favorites":["org.example.App"]}}]}' > "$XDG_CONFIG_HOME/beam/machines.json"
-echo '{"mbps":8}' > "$XDG_CONFIG_HOME/beam/settings.json"
-icon="$id-org.example.App.png"
-echo icon > "$XDG_DATA_HOME/beam/icons/$icon"
-pin="$apps/beam-mac-$id-org.example.App.desktop"
-cat > "$pin" <<EOF
-[Desktop Entry]
-Type=Application
-Name=Example (studio)
-Comment=Open with Beam
-Exec="$bin/beam" remote org.example.App --machine id:$id
-Icon=$XDG_DATA_HOME/beam/icons/$icon
-X-Beam-Remote=true
-EOF
-echo unrelated > "$apps/beam-remote-unrelated.desktop"
-"$installer"
-test ! -e "$apps/beam.desktop"
-test "$bin/beam" -ef "$bin/frostlight"
-diff -r "$XDG_CONFIG_HOME/beam" "$XDG_CONFIG_HOME/frostlight"
-diff -r "$XDG_DATA_HOME/beam/icons" "$XDG_DATA_HOME/frostlight/icons"
-grep -Fx "Exec=\"$bin/frostlight\" remote org.example.App --machine id:$id" "$pin"
-grep -Fx "Icon=$XDG_DATA_HOME/frostlight/icons/$icon" "$pin"
-grep -Fx unrelated "$apps/beam-remote-unrelated.desktop"
-desktop-file-validate "$pin"
-
-# Upgrade wormlight while the original Beam backup is also present.
-mv "$XDG_CONFIG_HOME/frostlight" "$XDG_CONFIG_HOME/wormlight"
-mv "$XDG_DATA_HOME/frostlight" "$XDG_DATA_HOME/wormlight"
-echo '{"mbps":9}' > "$XDG_CONFIG_HOME/wormlight/settings.json"
-rm "$bin/beam" "$bin/wormlight"
-ln -s wormlight "$bin/beam"
-ln -s ../lib/wormlight/wormlight-launcher "$bin/wormlight-launcher"
-sed -e '/== manager /d' -e 's/frostlight/wormlight/g' "$root/legacy" > "$bin/wormlight"
-sed -e 's/Name=frostlight$/Name=wormlight/' -e 's|/bin/frostlight"|/bin/wormlight"|g' "$apps/frostlight.desktop" > "$apps/wormlight.desktop"
-sed -i -e 's|/bin/frostlight"|/bin/wormlight"|' -e 's|/frostlight/icons/|/wormlight/icons/|' -e 's/with frostlight$/with wormlight/' "$pin"
-"$installer"
-test ! -e "$apps/wormlight.desktop"
-test "$bin/beam" -ef "$bin/frostlight"
-test "$bin/wormlight" -ef "$bin/frostlight"
-test "$bin/wormlight-launcher" -ef "$bin/frostlight-launcher"
-diff -r "$XDG_CONFIG_HOME/wormlight" "$XDG_CONFIG_HOME/frostlight"
-grep -Fx "Exec=\"$bin/frostlight\" remote org.example.App --machine id:$id" "$pin"
-grep -Fx "Icon=$XDG_DATA_HOME/frostlight/icons/$icon" "$pin"
-desktop-file-validate "$pin"
-echo '{"mbps":10}' > "$XDG_CONFIG_HOME/wormlight/settings.json"
-rm "$bin/beam"
-echo unrelated > "$bin/beam"
-echo unrelated > "$apps/beam.desktop"
-"$installer"
-grep -Fx '{"mbps":9}' "$XDG_CONFIG_HOME/frostlight/settings.json"
-grep -Fx unrelated "$bin/beam" "$apps/beam.desktop"
-# An old opt-in and even an executable helper cannot activate a core build.
-touch "$flag"
-if [[ ! -e $lib/frostlight-session ]]; then
-    printf '#!/bin/sh\ntouch "$HOME/invoked"\n' > "$lib/frostlight-session"
-    chmod +x "$lib/frostlight-session"
-fi
-"$installer"
-for command in status ensure stop enable disable; do
-    if "$bin/frostlight" session "$command" 2>"$root/error"; then exit 1; fi
-    grep -q 'unavailable' "$root/error"
-done
-test -f "$flag"
-test ! -e "$HOME/invoked"
 echo unrelated > "$unit"
 if "$installer"; then exit 1; fi
 grep -Fx unrelated "$unit"
 cp frostlight-manager.service "$unit"
+rm "$bin/frostlight"
 echo unrelated > "$bin/frostlight"
 if "$installer"; then exit 1; fi
 grep -Fx unrelated "$bin/frostlight"
@@ -232,33 +109,27 @@ receipt.write_text(json.dumps(data))
 PYTEST
 "$installer" --uninstall
 for path in "$unit" "$lib/.install.json" "$lib/frostlight" "$lib/frostlight-launcher" "$lib/doctor" \
-            "$apps/frostlight-launcher.desktop" "$bin/wormlight" "$bin/wormlight-launcher"; do
+            "$apps/frostlight-launcher.desktop"; do
     test ! -e "$path" && test ! -L "$path" || exit 1
 done
 grep -Fx private "$lib/notes"
-grep -Fx unrelated "$bin/frostlight" "$bin/beam" "$apps/beam.desktop"
+grep -Fx unrelated "$bin/frostlight"
 grep -Fx '# customized' "$apps/frostlight.desktop"
 test "$(readlink "$bin/frostlight-launcher")" = unowned
-test -f "$pin"
-test -f "$flag"
-test -f "$XDG_DATA_HOME/frostlight/icons/$icon"
-grep -Fx '{"mbps":9}' "$XDG_CONFIG_HOME/frostlight/settings.json"
 
 # Fresh binary-only install. No Rust, source checkout or prior state needed.
 export HOME="$root/new" XDG_CONFIG_HOME="$root/new/config" XDG_DATA_HOME="$root/new/data"
 mkdir "$HOME"
 "$installer"
 "$HOME/.local/bin/frostlight" --test
-test ! -e "$HOME/.local/lib/frostlight/frostlight-session"
 "$installer" --uninstall
 test ! -e "$HOME/.local/lib/frostlight"
-test ! -L "$HOME/.local/bin/beam"
 test ! -e "$XDG_DATA_HOME/applications/frostlight.desktop"
 # No compiler, ldd, service manager, tray, optional GUI tools or session bus.
 # Exercise quoted desktop paths, absolute overrides and ignored relative XDG paths.
 tools="$root/portable bin"
 mkdir "$tools"
-for tool in bash python3 cat mkdir mktemp mv; do
+for tool in env python3; do
     ln -s "$(command -v "$tool")" "$tools/$tool"
 done
 export HOME="$root/"'desktop $cost % `test` "quote" \'
@@ -270,7 +141,7 @@ app="$XDG_DATA_HOME/applications/frostlight.desktop"
 desktop-file-validate "$app"
 grep -F '%%' "$app"
 cli="$HOME/.local/bin/frostlight"
-head -1 "$cli" | grep -Fx '#!/usr/bin/env bash'
+test -L "$cli"
 PATH="$tools" "$cli" --test
 PATH="$tools" "$cli" launcher --add-machine studio
 grep -q studio "$XDG_CONFIG_HOME/frostlight/machines.json"

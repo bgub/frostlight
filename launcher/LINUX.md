@@ -39,8 +39,7 @@ in explicit SDL mode. Other compositors need no control utility.
 
 The GPUI launcher and SDL viewer share `LaunchIntent` in
 `src/connection.rs`. Machine-specific launches use a stable `id:` selector.
-Legacy `beam-remote-*` pins continue to follow the default Mac. Machine-specific
-`beam-mac-*` pins retain their desktop filenames, icons and Wayland IDs.
+Pinned apps retain their desktop filenames, icons and Wayland IDs.
 
 | Available windows | GPUI action for an app |
 | --- | --- |

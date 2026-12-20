@@ -178,7 +178,7 @@ impl Palette {
                 add(i, "Stream defaults", "Settings", Defaults);
                 add(i, "Edit Mac", "SSH destination", Edit);
                 if self.saved.machines[i].id != self.saved.default {
-                    add(i, "Make default", "CLI and legacy pins", Default)
+                    add(i, "Make default", "Default for CLI commands", Default)
                 }
                 add(i, "Remove Mac", "Forget this Mac", Remove);
                 add(i, "Back", "All machines", Cancel);
@@ -351,10 +351,20 @@ fn merge_settings(base: &Settings, current: &Settings, desired: &Settings) -> Re
         favorites.remove(removed);
     }
     favorites.extend(desired.favorites.difference(&base.favorites).cloned());
+    let unlock_command = if desired.unlock_command == base.unlock_command {
+        current.unlock_command.clone()
+    } else {
+        anyhow::ensure!(
+            current.unlock_command == base.unlock_command
+                || current.unlock_command == desired.unlock_command,
+            "Setting changed in another launcher. Reopen before editing."
+        );
+        desired.unlock_command.clone()
+    };
     // Construct every field so a new preference must define its merge behavior.
     macro_rules! merge {
         ($($field:ident),*) => {
-            Settings { favorites, $($field: if desired.$field == base.$field {
+            Settings { favorites, unlock_command, $($field: if desired.$field == base.$field {
                 current.$field
             } else {
                 anyhow::ensure!(current.$field == base.$field || current.$field == desired.$field,
@@ -375,8 +385,7 @@ fn merge_settings(base: &Settings, current: &Settings, desired: &Settings) -> Re
         view_only,
         previews,
         clipboard,
-        privacy,
-        quic
+        privacy
     ))
 }
 

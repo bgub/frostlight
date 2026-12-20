@@ -83,37 +83,26 @@ fn permissions(raw: &str, elapsed: Duration) -> Result<String> {
         flag("AX=")?
     ))
 }
-pub fn entry(base: &std::path::Path, m: &Machine, default: bool, b: &str) -> PathBuf {
-    let dir = base.join("applications");
-    let new = dir.join(format!("{}.desktop", m.pin_id(b)));
-    let old = dir.join(format!("beam-remote-{b}.desktop"));
-    if default && !new.exists() && old.is_file() {
-        old
-    } else {
-        new
-    }
+pub fn entry(base: &std::path::Path, m: &Machine, b: &str) -> PathBuf {
+    base.join("applications")
+        .join(format!("{}.desktop", m.pin_id(b)))
 }
 pub(super) use crate::settings::atomic_write as write;
-pub fn pin(m: &Machine, default: bool, bundle: &str, app: &ApplicationInfo) -> Result<bool> {
+pub fn pin(m: &Machine, bundle: &str, app: &ApplicationInfo) -> Result<bool> {
     let icon = app.icon.as_ref().map_or(&[][..], |i| i.bytes.as_slice());
-    pin_in(&data(), m, default, bundle, &app.name, icon)
+    pin_in(&data(), m, bundle, &app.name, icon)
 }
 fn pin_in(
     base: &std::path::Path,
     m: &Machine,
-    default: bool,
     bundle: &str,
     name: &str,
     icon: &[u8],
 ) -> Result<bool> {
     ensure!(valid(bundle), "Unsupported app identifier");
-    let file = entry(base, m, default, bundle);
+    let file = entry(base, m, bundle);
     let id = m.pin_id(bundle);
-    let icon_file = if file.ends_with(format!("beam-remote-{bundle}.desktop")) {
-        base.join(format!("frostlight/icons/{bundle}.png"))
-    } else {
-        base.join(m.icon(bundle))
-    };
+    let icon_file = base.join(m.icon(bundle));
     if file.exists() {
         ensure!(
             fs::read_to_string(&file)?.contains("\nX-Beam-Remote=true\n"),
@@ -181,15 +170,8 @@ fn desktop_entry_round_trip() -> Result<()> {
         host: "studio".into(),
         ..Default::default()
     };
-    let file = entry(&root, &m, true, id);
-    let old = root.join(format!("applications/beam-remote-{id}.desktop"));
-    fs::create_dir_all(old.parent().unwrap())?;
-    fs::write(&old, "[Desktop Entry]\nX-Beam-Remote=true\n")?;
-    assert_eq!(entry(&root, &m, true, id), old);
-    assert_eq!(entry(&root, &m, false, id), file);
-    assert!(!pin_in(&root, &m, true, id, "Example", &[])?);
-    assert!(!old.exists());
-    assert!(pin_in(&root, &m, true, id, "Example", b"\x89PNG")?);
+    let file = entry(&root, &m, id);
+    assert!(pin_in(&root, &m, id, "Example", b"\x89PNG")?);
     let entry = fs::read_to_string(&file)?;
     assert!(entry.contains("Name=Example (studio)"));
     assert!(entry.contains("remote test.frostlight.Example --machine id:0123456789abcdef"));
@@ -199,10 +181,10 @@ fn desktop_entry_round_trip() -> Result<()> {
             .status()?
             .success()
     );
-    assert!(!pin_in(&root, &m, true, id, "Example", &[])?);
+    assert!(!pin_in(&root, &m, id, "Example", &[])?);
     assert!(!file.exists());
     fs::write(&file, "other entry")?;
-    assert!(pin_in(&root, &m, true, id, "Example", &[]).is_err());
+    assert!(pin_in(&root, &m, id, "Example", &[]).is_err());
     assert_eq!(fs::read_to_string(&file)?, "other entry");
     fs::remove_dir_all(root)?;
     Ok(())

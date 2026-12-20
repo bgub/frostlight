@@ -94,7 +94,7 @@ impl Incoming {
             ["COMMIT", id, g] if clipboard => {
                 let bytes = self.paste.finish(number(id)?)?;
                 if number(g)? != GEOMETRY.load(Ordering::SeqCst) {
-                    out.send(b"NAK1");
+                    out.record(crate::protocol::wire::NAK, &[]);
                 } else {
                     return Ok(Action::Paste(bytes));
                 }

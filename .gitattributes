@@ -7,8 +7,7 @@
 # Defense in depth for git archive. Use scripts/alpha-source for review.
 /benchmarks export-ignore
 /experiments export-ignore
-/apple-session/* export-ignore
-/apple-session/ConsoleSession.h -export-ignore
+/apple-session export-ignore
 /scratch-test export-ignore
 /.local-notes export-ignore
 .t3-* export-ignore
