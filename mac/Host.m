@@ -171,6 +171,7 @@ static bool appleShareOnline(void) {
 bool frostlightDesktop(int w, int h) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        installReopenHandler();
         width = w;
         height = h;
         __block DesktopWatch watch = {0};
@@ -303,6 +304,7 @@ void frostlightStart(bool mainDisplay, bool bench, int w, int h, int bitrate, bo
                      bool inputAllowed, bool privateMode) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        installReopenHandler();
         width = w;
         height = h;
         canResize = !mainDisplay && !bench;

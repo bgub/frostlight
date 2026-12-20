@@ -92,6 +92,35 @@ static void openSettings(NSString *pane) {
 }
 @end
 
+// Background workers (query host, stream workers, persistent desktop) run with
+// LSUIElement=true and no window. When the user double-clicks frostlight.app in
+// Finder while one of them is alive, macOS delivers a reopen event instead of
+// starting a new process; spawn a fresh setup instance so setup always opens.
+@interface FrostlightReopenDelegate : NSObject <NSApplicationDelegate>
+@end
+
+@implementation FrostlightReopenDelegate
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
+    (void)sender;
+    (void)flag;
+    NSString *bundle = NSBundle.mainBundle.bundlePath;
+    if (bundle.length) {
+        NSTask *task = [NSTask new];
+        task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/open"];
+        task.arguments = @[ @"-n", bundle ];
+        [task launchAndReturnError:nil];
+    }
+    return NO;
+}
+@end
+
+static FrostlightReopenDelegate *reopenDelegate;
+
+void installReopenHandler(void) {
+    reopenDelegate = [FrostlightReopenDelegate new];
+    NSApp.delegate = reopenDelegate;
+}
+
 void frostlightSetup(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
