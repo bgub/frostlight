@@ -1,6 +1,7 @@
 use super::{
     apps::{self, Window},
     picker,
+    stream::ChildWindow,
 };
 use crate::connection::{LaunchIntent, LaunchTarget};
 use crate::protocol::Size;
@@ -55,6 +56,10 @@ pub(super) struct Options {
     pub(super) legacy: bool,
     pub(super) target: Target,
     owner: Option<i32>,
+    pub(super) companion: bool,
+    pub(super) floating: bool,
+    companion_app: Option<String>,
+    companion_title: Option<String>,
     virtual_display: bool,
     pub(super) bench: bool,
     pattern: bool,
@@ -116,6 +121,45 @@ impl Options {
         }
         .args(&self.machine)
     }
+    pub(super) fn companion_command(&self, child: &ChildWindow) -> Result<std::process::Command> {
+        let exe = std::env::current_exe().context("Could not locate frostlight binary")?;
+        let mut cmd = std::process::Command::new(exe);
+        let selector = self.machine.selector();
+        cmd.args([
+            "--machine",
+            &selector,
+            "window",
+            &child.id.to_string(),
+            "--owner",
+            &child.pid.to_string(),
+            "--companion",
+            "--app",
+            &child.app,
+            "--title",
+            &child.title,
+            "--mbps",
+            &self.machine.settings.mbps.to_string(),
+        ]);
+        if child.floating {
+            cmd.arg("--floating");
+        }
+        if let Some(private) = self.privacy_override {
+            cmd.arg(if private { "--private" } else { "--no-private" });
+        }
+        if let Some(quic) = self.quic_override {
+            cmd.arg(if quic { "--quic" } else { "--no-quic" });
+        }
+        if self.machine.settings.view_only {
+            cmd.arg("--view-only");
+        }
+        if !self.machine.settings.clipboard {
+            cmd.arg("--no-clipboard");
+        }
+        if self.machine.settings.muted {
+            cmd.arg("--mute");
+        }
+        Ok(cmd)
+    }
     fn flags(mut self, mut args: impl Iterator<Item = String>) -> Result<Self> {
         let settings = &mut self.machine.settings;
         while let Some(arg) = args.next() {
@@ -135,6 +179,10 @@ impl Options {
                 "--no-clipboard" => settings.clipboard = false,
                 "--view-only" => settings.view_only = true,
                 "--owner" => self.owner = Some(args.next().context("Missing PID")?.parse()?),
+                "--companion" => self.companion = true,
+                "--floating" => self.floating = true,
+                "--app" => self.companion_app = Some(args.next().context("Missing app name")?),
+                "--title" => self.companion_title = Some(args.next().context("Missing title")?),
                 "--keyboard" => settings.keyboard = true,
                 "--cursor-percent" => {
                     let pct = args.next().context("Missing cursor size")?.parse()?;
@@ -178,6 +226,7 @@ impl Options {
 
     pub(super) fn follows(&self) -> bool {
         (self.virtual_display || self.target.window().is_some())
+            && !self.floating
             && !self.machine.settings.view_only
             && self.machine.settings.resize
             && self.size.is_none()
@@ -286,6 +335,24 @@ fn parse_resolved(
         !opts.virtual_display && !opts.bench && opts.size.is_none(),
         "Window mode uses the selected Mac window’s size"
     );
+    if let Request::Window(id) = request
+        && opts.companion
+    {
+        let pid = opts.owner.context("Companion window requires --owner PID")?;
+        ensure!(id > 0 && pid > 0, "Invalid companion window");
+        let app = opts.companion_app.clone().unwrap_or_else(|| "Mac".into());
+        let title = opts.companion_title.clone().unwrap_or_else(|| app.clone());
+        opts.target = Target::Window(Window {
+            id,
+            pid,
+            app,
+            title,
+            bundle: String::new(),
+            icon: vec![],
+        });
+        opts.machine.settings.windowed = true;
+        return Ok(Some(opts));
+    }
     if matches!(request, Request::App(_) | Request::Window(_)) {
         opts.ensure_apple_session()?;
     }
@@ -639,6 +706,27 @@ mod tests {
         assert_eq!(
             bench_override.request(primary)?,
             "bench 1920 1080 20 cursor2"
+        );
+
+        let child = ChildWindow {
+            id: 2580,
+            pid: 1315,
+            floating: true,
+            app: "Messages".into(),
+            title: "Photo".into(),
+        };
+        let cmd = direct.companion_command(&child)?;
+        let argv: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let (selector, rest) = machine_args(argv.into_iter())?;
+        let parsed = parse_resolved(&normal, selector, rest)?.unwrap();
+        assert!(parsed.companion && parsed.floating && !parsed.follows());
+        assert!(parsed.privacy());
+        assert_eq!(
+            parsed.request(|| panic!("unused"))?,
+            "window 2580 1315 20 private"
         );
         Ok(())
     }

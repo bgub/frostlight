@@ -4,6 +4,97 @@ use anyhow::Result;
 use cairo::{Context, FontSlant, FontWeight, Format, ImageSurface, LineCap, LineJoin};
 use std::f64::consts::{FRAC_PI_2 as HALF, PI};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BlockedKind {
+    SameApp,
+    OtherApp,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BlockedAction {
+    Focus,
+    Admit,
+    Dismiss,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct BlockedBanner {
+    pub kind: BlockedKind,
+    pub hover: Option<BlockedAction>,
+}
+const BANNER_W: i32 = 420;
+const BANNER_H: i32 = 76;
+
+impl BlockedBanner {
+    pub fn bounds(Size(w, _): Size) -> Rect {
+        Rect(
+            (w - BANNER_W) as f64 / 2.,
+            10.,
+            BANNER_W as f64,
+            BANNER_H as f64,
+        )
+    }
+    fn buttons(&self) -> &'static [(BlockedAction, &'static str, Rect)] {
+        match self.kind {
+            BlockedKind::SameApp => &[
+                (BlockedAction::Focus, "Bring forward", Rect(22., 38., 124., 22.)),
+                (BlockedAction::Admit, "Show window", Rect(154., 38., 124., 22.)),
+                (BlockedAction::Dismiss, "Dismiss", Rect(286., 38., 112., 22.)),
+            ],
+            BlockedKind::OtherApp => &[
+                (BlockedAction::Focus, "Bring forward", Rect(76., 38., 136., 22.)),
+                (BlockedAction::Dismiss, "Dismiss", Rect(220., 38., 124., 22.)),
+            ],
+        }
+    }
+    pub fn contains(&self, size: Size, x: f64, y: f64) -> bool {
+        let Rect(bx, by, _, _) = Self::bounds(size);
+        let (lx, ly) = (x - bx, y - by);
+        (6.0..=414.0).contains(&lx) && (4.0..=68.0).contains(&ly)
+    }
+    pub fn hit(&self, size: Size, x: f64, y: f64) -> Option<BlockedAction> {
+        let Rect(bx, by, _, _) = Self::bounds(size);
+        let (lx, ly) = (x - bx, y - by);
+        self.buttons().iter().find_map(|&(action, _, Rect(rx, ry, rw, rh))| {
+            ((rx..=rx + rw).contains(&lx) && (ry..=ry + rh).contains(&ly)).then_some(action)
+        })
+    }
+}
+
+pub fn blocked(banner: BlockedBanner) -> Result<ImageSurface> {
+    let (surface, c) = canvas(BANNER_W, BANNER_H)?;
+    panel(&c, Rect(6., 4., 408., 64.), 14.)?;
+    let title = match banner.kind {
+        BlockedKind::SameApp => "Another window in this app is blocking input",
+        BlockedKind::OtherApp => "Another Mac window is blocking input",
+    };
+    c.set_source_rgb(0.95, 0.96, 1.);
+    legend(&c, title, 210., 22., 13.5)?;
+    for &(action, label, rect) in banner.buttons() {
+        let hovered = banner.hover == Some(action);
+        match action {
+            BlockedAction::Focus => {
+                c.set_source_rgba(0.24, 0.50, 0.88, if hovered { 0.55 } else { 0.36 });
+            }
+            BlockedAction::Admit => {
+                c.set_source_rgba(1., 1., 1., if hovered { 0.24 } else { 0.14 });
+            }
+            BlockedAction::Dismiss => {
+                c.set_source_rgba(1., 1., 1., if hovered { 0.18 } else { 0.08 });
+            }
+        }
+        rounded(&c, rect, 6.);
+        c.fill()?;
+        c.set_source_rgb(0.95, 0.97, 1.);
+        legend(
+            &c,
+            label,
+            rect.0 + rect.2 / 2.,
+            rect.1 + rect.3 / 2.,
+            12.,
+        )?;
+    }
+    Ok(surface)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
     Fullscreen,
     Refocus,
@@ -350,4 +441,37 @@ fn toolbar_rows() {
             assert_eq!(bar.hit(size, 1164., y as f64), expected);
         }
     }
+}
+
+#[test]
+fn blocked_banner_hits_and_renders() {
+    let size = Size(1200, 800);
+    let Rect(bx, by, _, _) = BlockedBanner::bounds(size);
+    let same = BlockedBanner {
+        kind: BlockedKind::SameApp,
+        hover: None,
+    };
+    assert!(same.contains(size, bx + 50., by + 20.));
+    assert!(!same.contains(size, bx - 5., by + 20.));
+    assert_eq!(same.hit(size, bx + 80., by + 48.), Some(BlockedAction::Focus));
+    assert_eq!(same.hit(size, bx + 210., by + 48.), Some(BlockedAction::Admit));
+    assert_eq!(
+        same.hit(size, bx + 340., by + 48.),
+        Some(BlockedAction::Dismiss)
+    );
+    let other = BlockedBanner {
+        kind: BlockedKind::OtherApp,
+        hover: Some(BlockedAction::Focus),
+    };
+    assert_eq!(
+        other.hit(size, bx + 140., by + 48.),
+        Some(BlockedAction::Focus)
+    );
+    assert_eq!(
+        other.hit(size, bx + 280., by + 48.),
+        Some(BlockedAction::Dismiss)
+    );
+    let s1 = blocked(same).unwrap();
+    let s2 = blocked(other).unwrap();
+    assert_eq!((s1.width(), s1.height()), (s2.width(), s2.height()));
 }

@@ -1,4 +1,5 @@
 #import "Host.h"
+#import "WindowGeometry.h"
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <os/log.h>
 
@@ -24,6 +25,22 @@ static bool eligible(SCWindow *w) {
     SCRunningApplication *a = w.owningApplication;
     if (!a || w.windowLayer != 0 || !w.isOnScreen || w.frame.size.width < 100 ||
         w.frame.size.height < 60 || !w.title.length || !a.applicationName.length)
+        return false;
+    if (!shareable(a.applicationName, a.bundleIdentifier ?: @"unknown"))
+        return false;
+    return [NSRunningApplication runningApplicationWithProcessIdentifier:a.processID].activationPolicy ==
+           NSApplicationActivationPolicyRegular;
+}
+
+// Direct window requests may also target a companion floating/panel window
+// (e.g. QuickLook preview or Picture-in-Picture), which can sit at layer 3..100
+// or carry an empty window title.
+static bool eligibleDirect(SCWindow *w) {
+    SCRunningApplication *a = w.owningApplication;
+    if (!a || !w.isOnScreen || w.frame.size.width < 60 || w.frame.size.height < 40 ||
+        !a.applicationName.length)
+        return false;
+    if (w.windowLayer != 0 && !companionIsFloatingLayer((int)w.windowLayer))
         return false;
     if (!shareable(a.applicationName, a.bundleIdentifier ?: @"unknown"))
         return false;
@@ -223,6 +240,13 @@ static SCWindow *findWindow(SCShareableContent *content, CGWindowID wid, int pid
     return nil;
 }
 
+static SCWindow *findDirectWindow(SCShareableContent *content, CGWindowID wid, int pid) {
+    for (SCWindow *w in content.windows)
+        if (w.windowID == wid && w.owningApplication.processID == pid && eligibleDirect(w))
+            return w;
+    return nil;
+}
+
 static NSString *windowRow(SCWindow *w) {
     SCRunningApplication *a = w.owningApplication;
     return [NSString stringWithFormat:@"%u\t%d\t%@\t%@\n", w.windowID, a.processID,
@@ -278,7 +302,7 @@ static void withWindows(bool privateMode, void (^ready)(SCShareableContent *)) {
 void frostlightWindow(CGWindowID wid, int pid, int rate, bool allowed, bool privateMode) {
     runApplication(^{
         withWindows(privateMode, ^(SCShareableContent *content) {
-            SCWindow *target = findWindow(content, wid, pid);
+            SCWindow *target = findDirectWindow(content, wid, pid);
             if (target) {
                 startWindow(target, rate, allowed, privateMode);
                 return;

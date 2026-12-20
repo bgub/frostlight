@@ -39,6 +39,8 @@ pub enum Command {
     Clipboard,
     DragOut,
     Focus,
+    Group,
+    Close,
     Mute(bool),
     Resize(Size),
     Reset,
@@ -54,6 +56,8 @@ impl fmt::Display for Command {
             Clipboard => write!(f, "C"),
             DragOut => write!(f, "D"),
             Focus => write!(f, "F"),
+            Group => write!(f, "G"),
+            Close => write!(f, "Q"),
             Mute(b) => write!(f, "U {}", b as u8),
             Resize(Size(w, h)) => write!(f, "S {w} {h}"),
             Reset => write!(f, "R 0 0 0 0"),
@@ -79,6 +83,8 @@ impl std::str::FromStr for Command {
             Some("C") => Clipboard,
             Some("D") => DragOut,
             Some("F") => Focus,
+            Some("G") => Group,
+            Some("Q") => Close,
             Some("U") => {
                 let v = number()?;
                 ensure!(matches!(v, 0 | 1));
@@ -145,6 +151,8 @@ mod tests {
             Clipboard,
             DragOut,
             Focus,
+            Group,
+            Close,
             Mute(true),
             Resize(Size(640, 400)),
             Reset,

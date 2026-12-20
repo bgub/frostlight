@@ -38,6 +38,8 @@ void frostlightQuery(const char *kind, uint32_t window, int32_t pid, void *out);
 bool frostlightControlsReady(void);
 bool inputFocused(void);
 void focusWindow(void);
+void admitBlockedWindow(void);
+void closeWindow(void);
 void beginCopy(bool drag);
 void exportDrag(void);
 bool importClipboard(const uint8_t *data, size_t length);

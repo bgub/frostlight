@@ -46,4 +46,24 @@ int main(void) {
                              CGRectMake(38, 38, 912, 894)));
     assert(CGRectEqualToRect(groupCaptureRect(CGRectMake(38, 38, 912, 889), display),
                              CGRectMake(38, 38, 912, 889)));
+
+    // Floating / modal-panel layer classification.
+    assert(!companionIsFloatingLayer(kCGNormalWindowLevel));
+    assert(companionIsFloatingLayer(kCGFloatingWindowLevel));
+    assert(companionIsFloatingLayer(kCGModalPanelWindowLevel));
+    assert(!companionIsFloatingLayer(kCGPopUpMenuWindowLevel));
+    assert(companionIsPopupLayer(kCGPopUpMenuWindowLevel));
+    assert(!companionIsPopupLayer(kCGFloatingWindowLevel));
+
+    // Layer-0 provenance transient admission: strict causality and overlap.
+    assert(companionIsProvenanceTransient(true, true, 100.10, 100.00, 0.0, 100.20));
+    assert(companionIsProvenanceTransient(true, true, 102.05, 100.00, 102.00, 102.15));
+    assert(!companionIsProvenanceTransient(false, true, 100.10, 100.00, 0.0, 100.20));
+    assert(!companionIsProvenanceTransient(true, false, 100.10, 100.00, 0.0, 100.20));
+    // Pre-existing window (appearedAt == 0) or appeared before remote input.
+    assert(!companionIsProvenanceTransient(true, true, 0.0, 100.00, 0.0, 100.20));
+    assert(!companionIsProvenanceTransient(true, true, 99.95, 100.00, 100.05, 100.20));
+    // Too late after input or stale appearance.
+    assert(!companionIsProvenanceTransient(true, true, 101.60, 100.00, 0.0, 101.70));
+    assert(!companionIsProvenanceTransient(true, true, 100.10, 100.00, 0.0, 102.50));
 }

@@ -43,6 +43,21 @@ fn launch(mut command: process::Command) -> Result<(UnixStream, process::Child)>
     Ok((socket, ssh))
 }
 
+fn ensure_hyprland_floating_rule() {
+    if env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+        return;
+    }
+    let _ = process::Command::new("hyprctl")
+        .args([
+            "eval",
+            r#"hl.window_rule({name="frostlight-floating",enabled=true,match={class="^frostlight-floating$"},float=true,center=true})"#,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
 pub fn run() -> Result<()> {
     if env::args().skip(1).eq(["--test"]) {
         ensure!(keys::verify(), "Logical key mapping failed");
@@ -53,7 +68,12 @@ pub fn run() -> Result<()> {
     let Some(mut o) = options::parse(env::args().skip(1))? else {
         return Ok(());
     };
-    Sdl::app_id(&o.target.app_id(&o.machine, o.legacy));
+    if o.floating {
+        ensure_hyprland_floating_rule();
+        Sdl::app_id("frostlight-floating");
+    } else {
+        Sdl::app_id(&o.target.app_id(&o.machine, o.legacy));
+    }
     let sdl = Sdl::init(o.bench)?;
     if o.privacy() {
         require_private_host(&o.machine)?;
@@ -69,7 +89,7 @@ pub fn run() -> Result<()> {
         let Some(cause) = error.downcast_ref::<std::io::Error>() else {
             return result;
         };
-        if o.bench || o.privacy() {
+        if o.bench || o.privacy() || o.floating {
             return result;
         }
         if started.elapsed().as_secs() > 15 {
@@ -291,6 +311,7 @@ fn view(
             allowed,
             settings.windowed,
             o.bench,
+            o.floating,
             geometry::Geometry::for_app(o),
         )?),
     };
@@ -428,7 +449,9 @@ fn render(
     let follows = o.follows() && (!c.bar.app || c.allowed);
     let mut resize = (follows || d.geometry.is_some())
         .then(|| Resize::new(d.size, o.target.window().is_some(), connected));
+    let mut spawned: Vec<process::Child> = Vec::new();
     loop {
+        spawned.retain_mut(|child| child.try_wait().ok().flatten().is_none());
         let timeout = if last.elapsed().as_millis() < 150 {
             8
         } else {
@@ -462,7 +485,13 @@ fn render(
             c.dispatch(d, tx, event)?
         };
         match change.action {
-            Some(Action::Disconnect) => return Ok(()),
+            Some(Action::Disconnect) => {
+                if o.floating && c.allowed {
+                    let _ = tx.send(Command::Close);
+                    thread::sleep(Duration::from_millis(40));
+                }
+                return Ok(());
+            }
             Some(Action::Mute) => {
                 if let Some(muted) = stream.toggle_audio() {
                     c.bar.muted = muted;
@@ -471,7 +500,22 @@ fn render(
             }
             _ => {}
         }
+        for child in update.children {
+            match o.companion_command(&child).and_then(|mut cmd| {
+                cmd.stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::inherit())
+                    .spawn()
+                    .map_err(Into::into)
+            }) {
+                Ok(proc) => spawned.push(proc),
+                Err(e) => eprintln!("Could not open companion window {}: {e}", child.id),
+            }
+        }
         let now = Instant::now();
+        if let Some(blocked) = update.blocked {
+            change.repaint |= c.set_blocked(blocked);
+        }
         d.update_cursor(update.cursor, c.local_cursor, o.machine.settings.cursor);
         let new_frame = update.frame.is_some();
         if let Some(frame) = update.frame {
@@ -482,7 +526,7 @@ fn render(
             change.repaint = true;
         }
         if change.repaint && frames.count > 0 {
-            d.present((!o.bench).then_some((c.bar, c.keyboard)))?;
+            d.present((!o.bench).then_some((c.bar, c.keyboard, c.blocked)))?;
             if new_frame {
                 if frames.count == 1 && controls::discard_pending() {
                     return Ok(());

@@ -109,7 +109,15 @@ fn current_input(cmd: Command, g: u64, actual: u64) -> bool {
     g == actual
         || matches!(
             cmd,
-            Reset | Key(_, false, ..) | Button(_, false, ..) | Mute(_) | Clipboard | Resize(_)
+            Reset
+                | Focus
+                | Group
+                | Close
+                | Key(_, false, ..)
+                | Button(_, false, ..)
+                | Mute(_)
+                | Clipboard
+                | Resize(_)
         )
 }
 #[test]
@@ -117,6 +125,9 @@ fn stale_press_and_release() {
     assert!(!current_input(Command::Button(0, true, 1, 0), 3, 4));
     assert!(current_input(Command::Button(0, false, 1, 0), 3, 4));
     assert!(current_input(Command::Reset, 3, 4));
+    assert!(current_input(Command::Focus, 3, 4));
+    assert!(current_input(Command::Group, 3, 4));
+    assert!(current_input(Command::Close, 3, 4));
     assert!(!current_input(Command::Move(1, 1, 0), 0, 1));
 }
 

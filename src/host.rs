@@ -29,6 +29,8 @@ unsafe extern "C" {
     fn frostlightMirror(bundle: *const std::ffi::c_char, rate: i32, allowed: bool, private: bool);
     fn frostlightWindow(id: u32, pid: i32, rate: i32, allowed: bool, private: bool);
     fn focusWindow();
+    fn admitBlockedWindow();
+    fn closeWindow();
     fn frostlightDesktop(w: i32, h: i32) -> bool;
     fn frostlightPattern(w: i32, h: i32, rate: i32);
     fn frostlightStatus() -> u32;
@@ -307,6 +309,8 @@ extern "C" fn frostlightRead(screen: u32, allowed: bool) {
                     input.apply(cmd, emit);
                 }
                 Command::Focus if ready() => unsafe { focusWindow() },
+                Command::Group if ready() => unsafe { admitBlockedWindow() },
+                Command::Close if ready() => unsafe { closeWindow() },
                 Command::Mute(b) => unsafe { muteAudio(b) },
                 Command::Resize(Size(w, h)) if !out.view => unsafe { requestResize(w, h) },
                 _ if allowed => input.apply(cmd, emit),

@@ -61,3 +61,30 @@ static inline CGRect groupCaptureRect(CGRect group, CGRect display) {
     CGRect clipped = CGRectIntersection(group, display);
     return CGRectIsEmpty(clipped) ? group : clipped;
 }
+
+// Floating and modal panel layers (e.g. QuickLook previews, inspectors, HUDs)
+// sit above normal layer-0 document windows and below popup menus.
+static inline bool companionIsFloatingLayer(int layer) {
+    return layer >= kCGFloatingWindowLevel && layer < kCGPopUpMenuWindowLevel;
+}
+
+static inline bool companionIsPopupLayer(int layer) {
+    return layer >= kCGPopUpMenuWindowLevel;
+}
+
+// Admit a layer-0 window of the same app as a transient companion only when it
+// newly appeared on screen shortly after a delivered remote input, stole focus
+// directly from the mirrored group, and overlaps the parent window.
+static inline bool companionIsProvenanceTransient(bool wasFocused, bool overlapsParent,
+                                                  double appearedAt, double lastPressAt,
+                                                  double lastReleaseAt, double now) {
+    if (!wasFocused || !overlapsParent || appearedAt <= 0 || now < appearedAt)
+        return false;
+    if (now - appearedAt > 2.0)
+        return false;
+    bool fromPress =
+        lastPressAt > 0 && appearedAt >= lastPressAt && appearedAt - lastPressAt <= 1.5;
+    bool fromRelease =
+        lastReleaseAt > 0 && appearedAt >= lastReleaseAt && appearedAt - lastReleaseAt <= 1.5;
+    return fromPress || fromRelease;
+}

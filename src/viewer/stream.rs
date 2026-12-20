@@ -3,6 +3,7 @@ use super::{
     audio::Audio,
     codec::{Decoder, Frame},
     display,
+    overlay::BlockedKind,
 };
 use crate::protocol::{LIMIT, Size, line, wire::*};
 use anyhow::{Result, bail, ensure};
@@ -146,12 +147,50 @@ impl Shape {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChildWindow {
+    pub id: u32,
+    pub pid: i32,
+    pub floating: bool,
+    pub app: String,
+    pub title: String,
+}
+impl ChildWindow {
+    pub fn parse(data: &[u8]) -> Result<Self> {
+        let text = std::str::from_utf8(data)?;
+        let fields: Vec<_> = text.splitn(6, '\t').collect();
+        let [id, pid, mode, app, title] = fields.as_slice() else {
+            bail!("Invalid child window record");
+        };
+        let id = id.parse()?;
+        let pid = pid.parse()?;
+        let floating = match *mode {
+            "float" => true,
+            "tile" => false,
+            _ => bail!("Invalid child window mode"),
+        };
+        ensure!(
+            id > 0 && pid > 0 && !app.is_empty() && !title.is_empty() && !text.contains('\0'),
+            "Invalid child window fields"
+        );
+        Ok(Self {
+            id,
+            pid,
+            floating,
+            app: (*app).into(),
+            title: (*title).into(),
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct Update {
     pub closed: bool,
     pub geometry: u64,
     pub frame: Option<Frame>,
     pub cursor: Option<Shape>,
+    pub blocked: Option<Option<BlockedKind>>,
+    pub children: Vec<ChildWindow>,
     pub error: Option<anyhow::Error>,
 }
 pub struct Stream {
@@ -218,7 +257,10 @@ impl Stream {
     // Keep only the latest of each kind. One wakeup covers a burst of packets.
     fn publish(&self, set: impl FnOnce(&mut Update)) {
         let mut pending = self.pending.lock().unwrap();
-        let wake = pending.frame.is_none() && pending.cursor.is_none();
+        let wake = pending.frame.is_none()
+            && pending.cursor.is_none()
+            && pending.blocked.is_none()
+            && pending.children.is_empty();
         set(&mut pending);
         drop(pending);
         if wake {
@@ -343,6 +385,25 @@ impl Stream {
                     self.publish(|p| p.closed = true);
                     return Ok(());
                 }
+                BLOCKED => {
+                    ensure!(h.offset == 0 && h.len == 1);
+                    let mut state = [0u8; 1];
+                    r.read_exact(&mut state)?;
+                    let blocked = match state[0] {
+                        1 => Some(BlockedKind::SameApp),
+                        2 => Some(BlockedKind::OtherApp),
+                        _ => None,
+                    };
+                    self.publish(|p| p.blocked = Some(blocked));
+                }
+                CHILD_WINDOW => {
+                    ensure!(h.offset == 0 && h.len <= 1024);
+                    let mut data = vec![0u8; h.len];
+                    r.read_exact(&mut data)?;
+                    if let Ok(child) = ChildWindow::parse(&data) {
+                        self.publish(|p| p.children.push(child));
+                    }
+                }
                 tag if tag[0].is_ascii_lowercase() => {
                     ensure!(h.offset == 0);
                     let mut buf = [0; CHUNK];
@@ -455,7 +516,13 @@ mod tests {
         peer.set_read_timeout(Some(Duration::from_secs(2)))?;
         let tx = Sender::start(&s, false)?;
         let mut bytes = Vec::new();
-        for (kind, payload) in [(*b"ext1", &[7u8][..]), (VIDEO, nal.as_slice()), (END, &[])] {
+        for (kind, payload) in [
+            (*b"ext1", &[7u8][..]),
+            (BLOCKED, &[1u8][..]),
+            (CHILD_WINDOW, &b"2580\t1315\tfloat\tMessages\tPhoto"[..]),
+            (VIDEO, nal.as_slice()),
+            (END, &[]),
+        ] {
             bytes.extend_from_slice(
                 &Header {
                     kind,
@@ -473,6 +540,17 @@ mod tests {
         let stats = stream.run(bytes.as_slice(), &tx);
         let update = stream.take();
         assert!(update.closed && update.error.is_none());
+        assert_eq!(update.blocked, Some(Some(BlockedKind::SameApp)));
+        assert_eq!(
+            update.children,
+            vec![ChildWindow {
+                id: 2580,
+                pid: 1315,
+                floating: true,
+                app: "Messages".into(),
+                title: "Photo".into(),
+            }]
+        );
         assert_eq!(stats.decoded, 1);
         assert_eq!(update.geometry, 8);
         let mut reader = BufReader::new(peer);

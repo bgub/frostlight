@@ -2,7 +2,7 @@ use super::{
     Options,
     display::Display,
     keys::{Keyboard, mac_key, mods},
-    overlay::{Action, Action::*, Bar},
+    overlay::{Action, Action::*, Bar, BlockedAction, BlockedBanner, BlockedKind},
     stream::Sender,
 };
 use crate::protocol::{COMMAND, CONTROL, Command};
@@ -37,6 +37,7 @@ impl WheelMotion {
 pub struct Controls {
     pub bar: Bar,
     pub keyboard: Keyboard,
+    pub blocked: Option<BlockedBanner>,
     pub local_cursor: bool,
     pub allowed: bool,
     bench: bool,
@@ -156,6 +157,7 @@ impl Controls {
                 open: options.machine.settings.keyboard,
                 ..Default::default()
             },
+            blocked: None,
             local_cursor: false,
             allowed,
             bench: options.bench,
@@ -170,6 +172,20 @@ impl Controls {
                 && options.machine.settings.capture_shortcuts,
             grab: None,
         }
+    }
+    pub fn set_blocked(&mut self, kind: Option<BlockedKind>) -> bool {
+        let next = kind.map(|kind| BlockedBanner {
+            kind,
+            hover: self
+                .blocked
+                .filter(|b| b.kind == kind)
+                .and_then(|b| b.hover),
+        });
+        if self.blocked == next {
+            return false;
+        }
+        self.blocked = next;
+        true
     }
     fn key_modifiers(&mut self, k: &SDL_KeyboardEvent) -> i32 {
         let key = match k.key {
@@ -239,7 +255,7 @@ impl Controls {
         Ok(true)
     }
     fn handle(&mut self, d: &Display, tx: &Sender, e: SDL_Event) -> Result<Change> {
-        let before = (self.bar, self.keyboard);
+        let before = (self.bar, self.keyboard, self.blocked);
         let mut change = Change::default();
         let allowed = self.allowed;
         let send = |cmd| if allowed { tx.send(cmd) } else { Ok(()) };
@@ -263,6 +279,9 @@ impl Controls {
                 }
                 self.local_cursor = true;
                 self.bar.hover = None;
+                if let Some(banner) = &mut self.blocked {
+                    banner.hover = None;
+                }
                 self.keyboard.hover = None;
                 self.keyboard.pressed = None;
             }
@@ -275,6 +294,9 @@ impl Controls {
                 self.local_buttons = 0;
                 self.keyboard.reset();
                 self.bar.hover = None;
+                if let Some(banner) = &mut self.blocked {
+                    banner.hover = None;
+                }
                 change.repaint = true;
                 if allowed {
                     // Wayland can deliver a leave/enter pair after completing a
@@ -345,7 +367,18 @@ impl Controls {
                     } else {
                         self.bar.hit(size, m.x as f64, m.y as f64)
                     };
+                    let over_banner = if let Some(banner) = &mut self.blocked {
+                        banner.hover = if drag {
+                            None
+                        } else {
+                            banner.hit(size, m.x as f64, m.y as f64)
+                        };
+                        !drag && banner.contains(size, m.x as f64, m.y as f64)
+                    } else {
+                        false
+                    };
                     self.local_cursor = self.bar.hover.is_some()
+                        || over_banner
                         || (!drag && self.keyboard.hover.is_some())
                         || !self.pointer(d, tx, m.x, m.y, drag)?;
                 }
@@ -355,6 +388,12 @@ impl Controls {
                 let size = d.window_size();
                 let cap = self.keyboard.hit(size, b.x as f64, b.y as f64);
                 let action = self.bar.hit(size, b.x as f64, b.y as f64);
+                let over_banner = self
+                    .blocked
+                    .is_some_and(|banner| banner.contains(size, b.x as f64, b.y as f64));
+                let banner_action = self
+                    .blocked
+                    .and_then(|banner| banner.hit(size, b.x as f64, b.y as f64));
                 let mask = 1u32.checked_shl(b.button as u32).unwrap_or(0);
                 if !b.down && self.local_buttons & mask != 0 {
                     self.local_buttons &= !mask;
@@ -373,13 +412,22 @@ impl Controls {
                             }
                         }
                     }
-                } else if b.down && (cap.is_some() || action.is_some()) {
+                } else if b.down && (cap.is_some() || action.is_some() || over_banner) {
                     self.local_buttons |= mask;
                     self.local_cursor = true;
                     if b.button == 1 {
-                        self.keyboard.hover = cap;
-                        self.keyboard.pressed = cap;
-                        change.action = action;
+                        if over_banner {
+                            match banner_action {
+                                Some(BlockedAction::Focus) => send(Command::Focus)?,
+                                Some(BlockedAction::Admit) => send(Command::Group)?,
+                                Some(BlockedAction::Dismiss) => self.blocked = None,
+                                None => {}
+                            }
+                        } else {
+                            self.keyboard.hover = cap;
+                            self.keyboard.pressed = cap;
+                            change.action = action;
+                        }
                     }
                 } else if self.pointer(d, tx, b.x, b.y, !b.down)? && (1..=3).contains(&b.button) {
                     if b.button == 1 {
@@ -397,7 +445,11 @@ impl Controls {
                 let w = unsafe { e.wheel };
                 let size = d.window_size();
                 let (x, y) = (w.mouse_x as f64, w.mouse_y as f64);
+                let over_banner = self
+                    .blocked
+                    .is_some_and(|banner| banner.contains(size, x, y));
                 if self.bar.hit(size, x, y).is_none()
+                    && !over_banner
                     && self.keyboard.hit(size, x, y).is_none()
                     && self.pointer(d, tx, w.mouse_x, w.mouse_y, false)?
                 {
@@ -430,7 +482,7 @@ impl Controls {
             _ => {}
         }
         self.bar.keyboard = self.keyboard.open;
-        change.repaint |= before != (self.bar, self.keyboard);
+        change.repaint |= before != (self.bar, self.keyboard, self.blocked);
         Ok(change)
     }
 }
@@ -573,7 +625,7 @@ mod tests {
             SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, c"dummy".as_ptr(), SDL_HINT_OVERRIDE);
         }
         let _sdl = Sdl::init(false)?;
-        let mut d = Display::new(Size(2880, 1864), true, true, false, None)?;
+        let mut d = Display::new(Size(2880, 1864), true, true, false, false, None)?;
         let mut c = Controls::new(true, &Options::default(), false);
         let (socket, mut peer) = UnixStream::pair()?;
         peer.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
@@ -636,7 +688,7 @@ mod tests {
             c.bar.hit(Size(w, h), 1164., mid as f64 - 95.),
             Some(Refocus)
         );
-        d.present(Some((c.bar, c.keyboard)))?;
+        d.present(Some((c.bar, c.keyboard, c.blocked)))?;
         c.handle(
             &d,
             &tx,
@@ -718,7 +770,7 @@ mod tests {
         click(&mut c, &d, &tx, 525., 172., 525.);
         click(&mut c, &d, &tx, 575., 172., 575.);
         expect(ty)?;
-        d.present(Some((c.bar, c.keyboard)))?;
+        d.present(Some((c.bar, c.keyboard, c.blocked)))?;
         click(&mut c, &d, &tx, 910., 222., 750.);
         click(&mut c, &d, &tx, 500., 75., 500.);
         click(&mut c, &d, &tx, 260., 272., 260.);
@@ -732,13 +784,23 @@ mod tests {
         assert!(!c.keyboard.open);
         click(&mut c, &d, &tx, 1164., mid + 38., 1164.);
         assert!(!c.bar.expanded);
-        d.present(Some((c.bar, c.keyboard)))?;
+        d.present(Some((c.bar, c.keyboard, c.blocked)))?;
         click(&mut c, &d, &tx, 1190., mid, 1190.);
         assert!(c.bar.expanded);
         for action in [Mute, Fullscreen, Disconnect, KeyboardToggle] {
             c.bar.hover = Some(action);
-            d.present(Some((c.bar, c.keyboard)))?;
+            d.present(Some((c.bar, c.keyboard, c.blocked)))?;
         }
+        expect("")?;
+        assert!(c.set_blocked(Some(BlockedKind::SameApp)));
+        d.present(Some((c.bar, c.keyboard, c.blocked)))?;
+        let crate::viewer::keys::Rect(bx, by, _, _) = BlockedBanner::bounds(Size(w, h));
+        click(&mut c, &d, &tx, (bx + 80.) as f32, (by + 48.) as f32, (bx + 80.) as f32);
+        expect("I 1 F")?;
+        click(&mut c, &d, &tx, (bx + 210.) as f32, (by + 48.) as f32, (bx + 210.) as f32);
+        expect("I 1 G")?;
+        click(&mut c, &d, &tx, (bx + 340.) as f32, (by + 48.) as f32, (bx + 340.) as f32);
+        assert!(c.blocked.is_none());
         expect("")?;
         assert!(d.pointer(600., mid, false).is_some());
         c.capture = false;

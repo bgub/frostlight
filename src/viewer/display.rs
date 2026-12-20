@@ -2,7 +2,7 @@ use super::{
     codec::Frame,
     geometry::Geometry,
     keys::{Keyboard, Rect},
-    overlay::{self, Bar},
+    overlay::{self, Bar, BlockedBanner},
     stream::Shape,
 };
 use crate::protocol::Size;
@@ -153,6 +153,7 @@ pub struct Display {
     color: SDL_Colorspace,
     bar: Layer<Bar>,
     keyboard: Layer<Keyboard>,
+    blocked: Layer<BlockedBanner>,
     grab_error: std::cell::Cell<Option<(std::time::Instant, &'static str)>>,
     notice: Layer<&'static str>,
     cursor: *mut SDL_Cursor,
@@ -179,6 +180,7 @@ impl Display {
         control: bool,
         windowed: bool,
         bench: bool,
+        floating: bool,
         geometry: Option<Geometry>,
     ) -> Result<Self> {
         let mut flags = SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE;
@@ -193,18 +195,38 @@ impl Display {
             c"frostlight  ·  View only"
         };
         unsafe {
-            let w = 1200.min(1000 * size.0 / size.1).max(160);
-            let default = Size(w, (w * size.1 / size.0).clamp(100, 1200));
-            let initial = geometry.as_ref().map_or(default, |g| {
-                let mut bounds = SDL_Rect {
-                    x: 0,
-                    y: 0,
-                    w: 0,
-                    h: 0,
+            let mut bounds = SDL_Rect {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
+            };
+            SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &mut bounds);
+            let default = if floating {
+                let (mut w, mut h) = ((size.0 / 2).max(160), (size.1 / 2).max(100));
+                let max_w = if bounds.w > 0 {
+                    (bounds.w * 85 / 100).max(320)
+                } else {
+                    1200
                 };
-                SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &mut bounds);
-                g.initial(default, Size(bounds.w, bounds.h))
-            });
+                let max_h = if bounds.h > 0 {
+                    (bounds.h * 85 / 100).max(240)
+                } else {
+                    900
+                };
+                if w > max_w || h > max_h {
+                    let scale = (max_w as f64 / w as f64).min(max_h as f64 / h as f64);
+                    w = ((w as f64 * scale).round() as i32).max(160);
+                    h = ((h as f64 * scale).round() as i32).max(100);
+                }
+                Size(w, h)
+            } else {
+                let w = 1200.min(1000 * size.0 / size.1).max(160);
+                Size(w, (w * size.1 / size.0).clamp(100, 1200))
+            };
+            let initial = geometry
+                .as_ref()
+                .map_or(default, |g| g.initial(default, Size(bounds.w, bounds.h)));
             let window = SDL_CreateWindow(title.as_ptr(), initial.0, initial.1, flags);
             ensure!(!window.is_null(), error());
             let mut d = Self {
@@ -215,6 +237,7 @@ impl Display {
                 color: SDL_COLORSPACE_YUV_DEFAULT,
                 bar: Layer::new(),
                 keyboard: Layer::new(),
+                blocked: Layer::new(),
                 notice: Layer::new(),
                 grab_error: Default::default(),
                 cursor: null_mut(),
@@ -409,14 +432,14 @@ impl Display {
         }
         Ok(())
     }
-    pub fn present(&mut self, ui: Option<(Bar, Keyboard)>) -> Result<()> {
+    pub fn present(&mut self, ui: Option<(Bar, Keyboard, Option<BlockedBanner>)>) -> Result<()> {
         let r = self.renderer;
         unsafe {
             ensure!(
                 SDL_RenderClear(r) && SDL_RenderTexture(r, self.texture, null(), null()),
                 error()
             );
-            if let Some((bar, k)) = ui {
+            if let Some((bar, k, banner)) = ui {
                 let Size(w, h) = self.window_size();
                 if w <= 0 || h <= 0 {
                     return Ok(());
@@ -445,6 +468,13 @@ impl Display {
                         message,
                         overlay::reconnecting,
                         dst(Rect((w as f64 - 308.) / 2., 8., 308., 84.)),
+                    )?;
+                } else if let Some(banner) = banner {
+                    self.blocked.draw(
+                        r,
+                        banner,
+                        overlay::blocked,
+                        dst(BlockedBanner::bounds(Size(w, h))),
                     )?;
                 }
                 if k.open {

@@ -62,7 +62,7 @@ impl Queue {
             .iter()
             .enumerate()
             .min_by_key(|(_, p)| match p.h.kind {
-                AUDIO | PONG | NAK => 0,
+                AUDIO | PONG | NAK | BLOCKED | CHILD_WINDOW => 0,
                 CLIP | DRAG if self.media_chunks >= 8 => 1,
                 CLIP | DRAG => 3,
                 _ => 2,
@@ -308,8 +308,13 @@ impl Output {
             return;
         }
         let Some(tag) = data.get(..4) else { return };
-        if matches!(tag, b"CUR2" | b"NAK1") {
-            let kind = if tag == b"NAK1" { NAK } else { CURSOR };
+        if matches!(tag, b"CUR2" | b"NAK1" | b"blk2" | b"win2") {
+            let kind = match tag {
+                b"NAK1" => NAK,
+                b"blk2" => BLOCKED,
+                b"win2" => CHILD_WINDOW,
+                _ => CURSOR,
+            };
             self.enqueue(
                 Header {
                     kind,

@@ -17,6 +17,8 @@ pub const PONG: [u8; 4] = *b"PNG2";
 pub const ERROR: [u8; 4] = *b"ERR2";
 pub const END: [u8; 4] = *b"END2";
 pub const NAK: [u8; 4] = *b"NAK2";
+pub const BLOCKED: [u8; 4] = *b"blk2";
+pub const CHILD_WINDOW: [u8; 4] = *b"win2";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Header {
