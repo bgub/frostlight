@@ -523,8 +523,9 @@ impl Palette {
     fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.scroll = Default::default();
         let k = &e.keystroke;
-        if k.modifiers.control {
+        if k.modifiers.control || (cfg!(target_os = "macos") && k.modifiers.platform) {
             match k.key.as_str() {
+                "q" if cfg!(target_os = "macos") && k.modifiers.platform => cx.quit(),
                 "r" => self.refresh(None, cx),
                 "d" => self.favorite(cx),
                 "p" => self.pin(cx),
@@ -634,7 +635,7 @@ fn run_palette(saved: Machines, args: LaunchArgs) -> bool {
                         })
                     },
                 )
-                .expect("GPUI could not open a Wayland window");
+                .expect("GPUI could not open a launcher window");
             READY.store(true, Ordering::Release);
             drop(panic::take_hook());
             window
@@ -697,26 +698,39 @@ FROSTLIGHT_LAUNCHER=auto|gpui|sdl selects the palette or the SDL window picker."
     );
     let saved = Machines::load()?;
     let request = LaunchArgs::parse(&saved, args)?;
-    // GPUI needs a named display. SDL also supports Wayland's default
-    // socket when the session only sets XDG_SESSION_TYPE.
-    let named = env::var_os("WAYLAND_DISPLAY").is_some_and(|s| !s.is_empty());
-    anyhow::ensure!(
-        named || env::var("XDG_SESSION_TYPE").as_deref() == Ok("wayland"),
-        "Run frostlight launcher in a Wayland session. {ADD_HELP}"
-    );
+    #[cfg(target_os = "linux")]
+    let named = {
+        // GPUI needs a named display. SDL also supports Wayland's default
+        // socket when the session only sets XDG_SESSION_TYPE.
+        let named = env::var_os("WAYLAND_DISPLAY").is_some_and(|s| !s.is_empty());
+        anyhow::ensure!(
+            named || env::var("XDG_SESSION_TYPE").as_deref() == Ok("wayland"),
+            "Run frostlight launcher in a Wayland session. {ADD_HELP}"
+        );
+        named
+    };
+    #[cfg(target_os = "macos")]
+    let named = true;
     let fallback = request.sdl_args(&saved);
     if backend != "sdl" && named && run_palette(saved, request) {
         return Ok(());
     }
+    #[cfg(target_os = "linux")]
     anyhow::ensure!(
         backend != "gpui",
         "GPUI could not start. Check WAYLAND_DISPLAY and Vulkan or set FROSTLIGHT_LAUNCHER=sdl."
+    );
+    #[cfg(target_os = "macos")]
+    anyhow::ensure!(
+        backend != "gpui",
+        "GPUI could not start. Run from a macOS desktop session or set FROSTLIGHT_LAUNCHER=sdl."
     );
     let args = fallback?;
     if backend != "sdl" {
         eprintln!("GPUI unavailable. Switching to SDL.");
     }
     let mut viewer = Command::new(env::current_exe()?.with_file_name("frostlight"));
+    #[cfg(target_os = "linux")]
     if !named {
         viewer.env_remove("WAYLAND_DISPLAY");
     }

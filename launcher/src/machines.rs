@@ -77,11 +77,22 @@ fn initial_shortcuts_require_omarchy_and_hyprland() -> Result<()> {
     Ok(())
 }
 
+fn random_id() -> Result<String> {
+    use std::io::Read;
+    let mut bytes = [0u8; 8];
+    fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    let mut id = String::with_capacity(16);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut id, "{b:02x}");
+    }
+    Ok(id)
+}
+
 impl Machines {
     fn add(&mut self, host: String) -> Result<usize> {
         let index = self.machines.len();
-        let id =
-            fs::read_to_string("/proc/sys/kernel/random/uuid")?.replace('-', "")[..16].to_string();
+        let id = random_id()?;
         let settings = if index == 0 && !Self::path().exists() && settings::config().exists() {
             serde_json::from_slice(&fs::read(settings::config())?)?
         } else {

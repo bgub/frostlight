@@ -1,24 +1,29 @@
 use super::display::error;
 use anyhow::{Result, ensure};
 use sdl3_sys::everything::*;
+#[cfg(target_os = "linux")]
+use std::os::{
+    linux::net::SocketAddrExt,
+    unix::net::{SocketAddr, UnixDatagram},
+};
+#[cfg(target_os = "macos")]
+use std::{fs::File, os::unix::fs::OpenOptionsExt, path::PathBuf};
 use std::{
     collections::VecDeque,
     ffi::c_void,
-    os::{
-        linux::net::SocketAddrExt,
-        unix::net::{SocketAddr, UnixDatagram},
-    },
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-// All windows of a Mac app carry the same mix. An abstract socket gives
-// one unmuted viewer the playback slot and disappears even on a crash.
+// All windows of a Mac app carry the same mix. Hold one playback slot per
+// remote app across viewer processes, automatically released even on a crash.
+#[cfg(target_os = "linux")]
 struct PlaybackSlot {
     address: SocketAddr,
     owner: Option<UnixDatagram>,
     retry: Instant,
 }
+#[cfg(target_os = "linux")]
 impl PlaybackSlot {
     fn new(machine: &str, pid: i32) -> std::io::Result<Self> {
         Ok(Self {
@@ -31,6 +36,49 @@ impl PlaybackSlot {
         if self.owner.is_none() && Instant::now() >= self.retry {
             self.owner = UnixDatagram::bind_addr(&self.address).ok();
             self.retry = Instant::now() + Duration::from_millis(200);
+        }
+        self.owner.is_some()
+    }
+}
+
+#[cfg(target_os = "macos")]
+struct PlaybackSlot {
+    path: PathBuf,
+    owner: Option<File>,
+    retry: Instant,
+}
+#[cfg(target_os = "macos")]
+impl PlaybackSlot {
+    fn new(machine: &str, pid: i32) -> std::io::Result<Self> {
+        let dir = crate::settings::runtime_dir()
+            .map_err(std::io::Error::other)?
+            .join("frostlight-audio");
+        use std::os::unix::fs::DirBuilderExt;
+        if let Err(e) = std::fs::DirBuilder::new().mode(0o700).create(&dir)
+            && e.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err(e);
+        }
+        Ok(Self {
+            path: dir.join(format!("beam.{machine}.audio.{pid}.lock")),
+            owner: None,
+            retry: Instant::now(),
+        })
+    }
+    fn acquire(&mut self) -> bool {
+        if self.owner.is_none() && Instant::now() >= self.retry {
+            self.retry = Instant::now() + Duration::from_millis(200);
+            if let Ok(file) = File::options()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .mode(0o600)
+                .open(&self.path)
+                && file.try_lock().is_ok()
+            {
+                self.owner = Some(file);
+            }
         }
         self.owner.is_some()
     }

@@ -23,6 +23,54 @@ pub fn data() -> PathBuf {
 pub fn config() -> PathBuf {
     xdg_home("XDG_CONFIG_HOME", ".config").join("frostlight/settings.json")
 }
+pub fn runtime_dir() -> Result<PathBuf> {
+    if let Some(raw) = env::var_os("XDG_RUNTIME_DIR") {
+        let root = PathBuf::from(raw);
+        ensure!(root.is_absolute(), "Invalid XDG_RUNTIME_DIR");
+        return Ok(root);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        let uid = unsafe { libc::geteuid() };
+        // Prefer macOS's per-user 0700 TMPDIR when it fits within macOS sun_path
+        // limits (leaving headroom for /frostlight/mXXXXXX/s plus OpenSSH's 17-byte
+        // ControlPath suffix). Otherwise use a private 0700 directory under $HOME.
+        // Never use a predictable name inside world-writable /private/tmp.
+        if let Some(raw) = env::var_os("TMPDIR") {
+            let candidate = PathBuf::from(raw);
+            if candidate.is_absolute()
+                && let Ok(canon) = candidate.canonicalize()
+                && canon.as_os_str().len() + 40 < 104
+                && let Ok(m) = canon.symlink_metadata()
+                && m.is_dir()
+                && m.uid() == uid
+                && m.mode() & 0o077 == 0
+            {
+                return Ok(canon);
+            }
+        }
+        let cache = xdg_home("XDG_CACHE_HOME", ".cache");
+        fs::create_dir_all(&cache)?;
+        let root = cache.join("frostlight-run");
+        if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&root)
+            && e.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err(e.into());
+        }
+        let root = root.canonicalize()?;
+        let m = root.symlink_metadata()?;
+        ensure!(
+            m.is_dir() && m.uid() == uid && m.mode() & 0o077 == 0,
+            "Unsafe Frostlight runtime directory"
+        );
+        Ok(root)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        anyhow::bail!("Missing XDG_RUNTIME_DIR")
+    }
+}
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(default)]
 pub struct Settings {
@@ -182,6 +230,7 @@ impl Machine {
     pub fn pin_id(&self, bundle: &str) -> String {
         format!("beam-mac-{}-{bundle}", self.id)
     }
+    #[allow(dead_code)]
     pub fn icon(&self, bundle: &str) -> PathBuf {
         PathBuf::from(format!("frostlight/icons/{}-{bundle}.png", self.id))
     }

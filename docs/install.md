@@ -36,6 +36,36 @@ signing. Reuse the same identity on upgrades to help preserve permissions.
    unlocked. Both computers share the Mac's screen, input focus and clipboard.
    Use a test document without sensitive content.
 
+## macOS client
+
+A second Mac can view and control any host Mac over SSH, with hardware
+VideoToolbox H.264 decoding, native `NSPasteboard` clipboard/file transfers,
+the GPUI app palette and Spotlight-indexed app pins under
+`~/Applications/Frostlight Apps`.
+
+Install Xcode Command Line Tools, Rust and Cargo 1.99+, Python 3 and the
+Homebrew client libraries:
+
+```sh
+brew install cmake pkg-config sdl3 ffmpeg cairo opus
+./install-macos
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+This installs `~/.local/bin/frostlight` and `~/.local/lib/frostlight/` (with an
+ownership receipt at `~/.local/lib/frostlight/.install.json`) without modifying
+`~/Applications/frostlight.app`, so a Mac can act as both host and client.
+Connections use direct SSH by default and never spawn an unsupervised
+background daemon; if you want resident SSH connection reuse, run
+`frostlight manager serve` in the foreground (or load an opt-in `launchd` user
+agent at `~/Library/LaunchAgents/com.bgub.frostlight.manager.plist`) and stop
+it with `frostlight manager stop`. To forward system-reserved Command shortcuts
+such as `Cmd+Tab` and `Cmd+Space` to the remote Mac when shortcut capture or
+fullscreen is active, grant **Accessibility** to your terminal or client
+process on the client Mac (Frostlight always keeps `Ctrl+Shift+Esc`,
+`Ctrl+Shift+F12`, `Ctrl+Shift+M` and `Ctrl+Shift+Enter` local). To uninstall
+the macOS client, run `./install-macos --uninstall`.
+
 ## Linux Wayland
 
 Use a Wayland desktop, Bash on PATH, Python 3.9+, OpenSSH and Rust with

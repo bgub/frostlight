@@ -5,12 +5,42 @@ edition = "2024"
 license = "MPL-2.0"
 publish = false
 
+[[bin]]
+name = "frostlight"
+path = "src/main.rs"
+
+[[bin]]
+name = "frostlight-client"
+path = "src/client_main.rs"
+required-features = ["mac-client"]
+
+[features]
+mac-client = [
+    "dep:libc",
+    "dep:sdl3-sys",
+    "dep:cairo-rs",
+    "dep:opus",
+    "dep:url",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:base64",
+]
+
 [dependencies]
 anyhow = "1"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 sha2 = "0.10"
+tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
+libc = { version = "0.2", optional = true }
+sdl3-sys = { version = "0.7.4", optional = true }
+cairo-rs = { version = "0.22", default-features = false, optional = true }
+opus = { version = "0.4", optional = true }
+url = { version = "2", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+base64 = { version = "0.22", optional = true }
 
 [dev-dependencies]
 rcgen = "0.13"
@@ -24,11 +54,9 @@ url = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
-tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 rcgen = "0.13"
-tempfile = "3"
 
 [build-dependencies]
 cc = "1"

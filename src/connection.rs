@@ -1,9 +1,171 @@
 use crate::settings::{Machine, valid};
 use anyhow::{Result, bail, ensure};
+#[cfg(target_os = "macos")]
+use std::{
+    io::{self, Read},
+    os::{fd::AsRawFd, unix::process::CommandExt},
+    process::Output,
+    thread,
+    time::{Duration, Instant},
+};
 use std::{
     path::Path,
     process::{Command, Stdio},
 };
+
+#[cfg(target_os = "macos")]
+const MAX_QUERY_STDOUT: usize = 32 * 1024 * 1024 + 1;
+#[cfg(target_os = "macos")]
+const MAX_QUERY_STDERR: usize = 64 * 1024;
+
+#[cfg(target_os = "macos")]
+fn set_nonblocking(fd: libc::c_int) -> io::Result<()> {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn kill_group(pgid: libc::pid_t, child: &mut std::process::Child) {
+    if pgid > 0 {
+        unsafe {
+            libc::kill(-pgid, libc::SIGTERM);
+        }
+    }
+    let grace = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < grace {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    if pgid > 0 {
+        unsafe {
+            libc::kill(-pgid, libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(target_os = "macos")]
+fn drain_nonblocking(
+    pipe: &mut Option<impl Read + AsRawFd>,
+    buf: &mut Vec<u8>,
+    limit: usize,
+) -> Result<()> {
+    let Some(reader) = pipe.as_mut() else {
+        return Ok(());
+    };
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => {
+                *pipe = None;
+                return Ok(());
+            }
+            Ok(n) => {
+                let keep = limit.saturating_sub(buf.len()).min(n);
+                buf.extend_from_slice(&chunk[..keep]);
+                if buf.len() >= limit {
+                    *pipe = None;
+                    return Ok(());
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn run_with_timeout(
+    mut command: Command,
+    inherit_stderr: bool,
+    timeout: Duration,
+) -> Result<Option<Output>> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .process_group(0);
+    if inherit_stderr {
+        command.stderr(Stdio::inherit());
+    } else {
+        command.stderr(Stdio::piped());
+    }
+    let mut child = command.spawn()?;
+    let pgid = child.id() as libc::pid_t;
+    let mut out_pipe = child.stdout.take();
+    let mut err_pipe = child.stderr.take();
+    if let Some(p) = &out_pipe {
+        set_nonblocking(p.as_raw_fd())?;
+    }
+    if let Some(p) = &err_pipe {
+        set_nonblocking(p.as_raw_fd())?;
+    }
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let deadline = Instant::now() + timeout;
+    let mut status = None;
+
+    loop {
+        if status.is_none() {
+            status = child.try_wait()?;
+        }
+        if status.is_some() && out_pipe.is_none() && err_pipe.is_none() {
+            break;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            drop(out_pipe);
+            drop(err_pipe);
+            kill_group(pgid, &mut child);
+            return Ok(None);
+        }
+        let mut fds = [libc::pollfd {
+            fd: -1,
+            events: libc::POLLIN,
+            revents: 0,
+        }; 2];
+        let mut nfds = 0;
+        if let Some(p) = &out_pipe {
+            fds[nfds].fd = p.as_raw_fd();
+            nfds += 1;
+        }
+        if let Some(p) = &err_pipe {
+            fds[nfds].fd = p.as_raw_fd();
+            nfds += 1;
+        }
+        if nfds == 0 {
+            thread::sleep(Duration::from_millis(10).min(remaining));
+            continue;
+        }
+        let wait_ms = remaining.as_millis().clamp(1, 50) as libc::c_int;
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), nfds as _, wait_ms) };
+        if rc < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            drop(out_pipe);
+            drop(err_pipe);
+            kill_group(pgid, &mut child);
+            return Err(err.into());
+        }
+        if rc > 0 {
+            drain_nonblocking(&mut out_pipe, &mut stdout, MAX_QUERY_STDOUT)?;
+            drain_nonblocking(&mut err_pipe, &mut stderr, MAX_QUERY_STDERR)?;
+        }
+    }
+    Ok(status.map(|status| Output {
+        status,
+        stdout,
+        stderr,
+    }))
+}
 
 #[path = "manager/client.rs"]
 pub(crate) mod client;
@@ -73,24 +235,40 @@ impl Machine {
             return reply;
         }
         let ssh = self.ssh(request)?;
-        let mut command = Command::new("timeout");
-        command
-            .args(["-k", "2", "15"])
-            .arg(ssh.get_program())
-            .args(ssh.get_args())
-            .stdin(Stdio::null());
-        // The CLI shows SSH diagnostics directly. The launcher needs one line.
-        if request == "targets" {
-            let out = command.stderr(Stdio::inherit()).output()?;
-            ensure!(out.status.success(), "Could not list Mac windows");
-            std::str::from_utf8(&out.stdout)?;
-            return query_reply(out.stdout);
-        }
-        let out = command.output()?;
-        ensure!(
-            out.status.code() != Some(124),
-            "Mac did not respond within 15 seconds"
-        );
+        #[cfg(target_os = "linux")]
+        let out = {
+            let mut command = Command::new("timeout");
+            command
+                .args(["-k", "2", "15"])
+                .arg(ssh.get_program())
+                .args(ssh.get_args())
+                .stdin(Stdio::null());
+            if request == "targets" {
+                let out = command.stderr(Stdio::inherit()).output()?;
+                ensure!(out.status.success(), "Could not list Mac windows");
+                std::str::from_utf8(&out.stdout)?;
+                return query_reply(out.stdout);
+            }
+            let out = command.output()?;
+            ensure!(
+                out.status.code() != Some(124),
+                "Mac did not respond within 15 seconds"
+            );
+            out
+        };
+        #[cfg(target_os = "macos")]
+        let out = {
+            let Some(out) = run_with_timeout(ssh, request == "targets", Duration::from_secs(15))?
+            else {
+                bail!("Mac did not respond within 15 seconds");
+            };
+            if request == "targets" {
+                ensure!(out.status.success(), "Could not list Mac windows");
+                std::str::from_utf8(&out.stdout)?;
+                return query_reply(out.stdout);
+            }
+            out
+        };
         ensure!(
             out.status.success(),
             "{}",
@@ -363,4 +541,20 @@ fn process_launch_contract() {
             id
         ]
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn timeout_kills_hung_process_group_including_grandchildren() -> Result<()> {
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", "sleep 30 & echo started; wait"]);
+    let start = Instant::now();
+    let out = run_with_timeout(cmd, false, Duration::from_millis(250))?;
+    assert!(out.is_none(), "expected hung child + grandchild to time out");
+    assert!(
+        start.elapsed() < Duration::from_secs(4),
+        "timeout waited too long: {:?}",
+        start.elapsed()
+    );
+    Ok(())
 }
