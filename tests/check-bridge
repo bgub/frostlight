@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-HEADER = ROOT / "mac/Bridge.h"
+HEADER = ROOT / "crates/frostlight-mac/mac/Bridge.h"
 TYPES = {
     "void": "()", "_Noreturn void": "!", "bool": "bool", "int32_t": "i32",
     "uint64_t": "u64", "uint32_t": "u32", "uint8_t": "u8", "size_t": "usize",
@@ -39,7 +39,10 @@ def contract():
 
 def signatures():
     # Keep the actual Rust signatures intact. rustc checks their types.
-    for path in [ROOT / "src/host.rs", *sorted((ROOT / "src/host").rglob("*.rs"))]:
+    for path in [
+        ROOT / "crates/frostlight-mac/src/host.rs",
+        *sorted((ROOT / "crates/frostlight-mac/src/host").rglob("*.rs")),
+    ]:
         source = re.sub(r"//.*", "", path.read_text())
         for block in re.findall(r'unsafe\s+extern\s+"C"\s*\{([^{}]*)\}', source):
             for name, args in re.findall(r'\bfn\s+(\w+)([^;]*);', block):

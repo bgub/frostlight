@@ -4,15 +4,15 @@ Frostlight keeps OpenSSH, one capture worker per mirror, H.264 Annex B and Opus 
 
 ## Negotiation and recovery
 
-Both endpoints require FROST2. Install the viewer and host together. Ordinary launches go directly to the worker. Before any private launch the viewer checks `--bridge capabilities` over SSH and requires an exact `FROST2` reply. The bridge rejects unversioned streaming requests before creating a worker. Existing Beam shortcut IDs remain valid.
+Both endpoints require FROST2. Install the viewer and host together. Launches go directly to the worker. The bridge rejects unversioned streaming requests before creating a worker. Existing Beam shortcut IDs remain valid.
 
 The request prefixes the existing arguments with `wire2 view` or `wire2 control`. View disables remote input and resize on the host. A pinned request still starts with TARGET or CHOOSE. No launch is replayed for feature discovery. The greeting is one line.
 
 ```text
-FROST2 width height inputAllowed pointsWide pointsHigh privacyActive
+FROST2 width height inputAllowed pointsWide pointsHigh reserved
 ```
 
-Input and privacy fields are 0 or 1. The worker reads actual protection readiness for the greeting. The viewer checks this against the request before starting input or showing a private title. Pre-greeting errors use `FAIL2 code detail`. The host translates existing native error text at the boundary into locked, asleep, privacy or failed. The viewer treats locked and asleep as transient for an established ordinary stream. Private sessions never auto-reconnect. A reconnect authenticates a new worker, reconfirms its greeting and starts with fresh frame, geometry, transfer and input state.
+`inputAllowed` is 0 or 1 and `reserved` is 0. Pre-greeting errors use `FAIL2 code detail`. The host translates existing native error text at the boundary into `locked`, `asleep`, or `failed`. The viewer treats `locked` and `asleep` as transient for an established stream. A reconnect authenticates a new worker, reconfirms its greeting and starts with fresh frame, geometry, transfer and input state.
 
 ## Forward records
 
@@ -39,7 +39,7 @@ The reverse side uses newline-delimited commands with a 512-byte line bound. Onl
 
 | Line | Meaning |
 |---|---|
-| `PING id` | Starts at one and increments every second, independent of video. Only ordered pings refresh private liveness. The viewer disconnects after eight unanswered pings. |
+| `PING id` | Starts at one and increments every second, independent of video. The viewer disconnects after eight unanswered pings. |
 | `A frameID decodeUs` | ACK after decode. The host checks FIFO frame identity before returning credit. |
 | `I geometry command` | Existing input or control command using the last presented geometry. Stale presses and pointer moves are ignored. Releases and reset remain valid. |
 | `X id total offset length` | Bounded paste chunk followed by length bytes. One assembly per worker. |
@@ -56,4 +56,4 @@ The launcher still reads the two-number .stats file. A sibling .media file conta
 
 Use isolated build directories. On Linux set SDL_VIDEO_DRIVER=offscreen and SDL_AUDIO_DRIVER=dummy. Run the Rust tests on both systems. The delayed_paste_does_not_starve_feedback test uses a socket pair and fake clipboard, gates preparation on a ping, throttles 2 MiB of data and checks that ACKs and pings pass before commit and typing. The decode_both_formats test feeds a synthetic IDR through both readers.
 
-For synthetic audio only, set FROSTLIGHT_PATTERN_AUDIO=1 in the isolated wire2 pattern worker environment. Set it in the benchmark viewer with SDL_AUDIO_DRIVER=dummy to exercise playout. The default pattern remains silent. No real screen or input is needed. These checks do not validate live ScreenCaptureKit resize behavior, physical privacy coverage, audible quality or the effect of packet loss.
+For synthetic audio only, set FROSTLIGHT_PATTERN_AUDIO=1 in the isolated wire2 pattern worker environment. Set it in the benchmark viewer with SDL_AUDIO_DRIVER=dummy to exercise playout. The default pattern remains silent. No real screen or input is needed. These checks do not validate live ScreenCaptureKit resize behavior, audible quality or the effect of packet loss.

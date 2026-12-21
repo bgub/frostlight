@@ -17,9 +17,12 @@ test -L "$bin/frostlight"
 test -x "$bin/frostlight-launcher"
 lib="$HOME/.local/lib/frostlight"
 "$bin/frostlight" doctor --help
+"$bin/frostlight" unlock --help
 test -x "$lib/frostlight-tray"
+test -x "$lib/frostlight-unlock"
+test -x "$lib/frostlight-password"
 unit="$XDG_DATA_HOME/systemd/user/frostlight-manager.service"
-cmp frostlight-manager.service "$unit"
+cmp linux/frostlight-manager.service "$unit"
 test ! -e "$XDG_CONFIG_HOME/autostart"
 echo 'viewer diagnostic' > "$XDG_RUNTIME_DIR/frostlight.log"
 if "$bin/frostlight" manager status --json > "$root/status" 2> "$root/error"; then exit 1; fi
@@ -44,11 +47,11 @@ test ! -e "$package/Cargo.toml"
 cmp LICENSE "$package/LICENSE"
 cmp THIRD_PARTY_NOTICES.md "$package/THIRD_PARTY_NOTICES.md"
 cmp docs/decoder.md "$package/docs/decoder.md"
-cp "$package/frostlight-drop" "$root/backup"
-echo broken >> "$package/frostlight-drop"
+cp "$package/linux/frostlight-drop" "$root/backup"
+echo broken >> "$package/linux/frostlight-drop"
 if "$installer"; then exit 1; fi
 cmp "$lib/.install.json" "$root/before"
-cp "$root/backup" "$package/frostlight-drop"
+cp "$root/backup" "$package/linux/frostlight-drop"
 
 # Upgrade from the core package.
 "$installer"
@@ -74,7 +77,7 @@ def fail_commit(source, dest):
         raise OSError("simulated commit failure")
     return original(source, dest)
 
-sys.argv = ["install-linux", "--commit", "frostlight", "frostlight-launcher"]
+sys.argv = ["install-linux", "--commit", "frostlight", "frostlight-launcher", "frostlight-unlock"]
 with patch.object(Path, "replace", fail_commit):
     try:
         runpy.run_path("install-linux", run_name="__main__")
@@ -88,7 +91,7 @@ PYTEST
 echo unrelated > "$unit"
 if "$installer"; then exit 1; fi
 grep -Fx unrelated "$unit"
-cp frostlight-manager.service "$unit"
+cp linux/frostlight-manager.service "$unit"
 rm "$bin/frostlight"
 echo unrelated > "$bin/frostlight"
 if "$installer"; then exit 1; fi
@@ -108,7 +111,8 @@ data[str(lib / "notes")] = "sha256:" + hashlib.sha256(b"private\n").hexdigest()
 receipt.write_text(json.dumps(data))
 PYTEST
 "$installer" --uninstall
-for path in "$unit" "$lib/.install.json" "$lib/frostlight" "$lib/frostlight-launcher" "$lib/doctor" \
+for path in "$unit" "$lib/.install.json" "$lib/frostlight" "$lib/frostlight-launcher" \
+            "$lib/frostlight-unlock" "$lib/frostlight-password" "$lib/doctor" \
             "$apps/frostlight-launcher.desktop"; do
     test ! -e "$path" && test ! -L "$path" || exit 1
 done

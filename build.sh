@@ -13,7 +13,7 @@ stage=$(mktemp -d "$apps/.frostlight.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 app="$stage/frostlight.app"
 mkdir -p "$app/Contents/MacOS"
-cp mac/Info.plist "$app/Contents/"
+cp crates/frostlight-mac/mac/Info.plist "$app/Contents/"
 version=$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' Cargo.toml)
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Expected a numeric release version" >&2; exit 1; }
 plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
@@ -23,8 +23,8 @@ if [[ -n ${MACOSX_DEPLOYMENT_TARGET:-} ]]; then
     plutil -replace LSMinimumSystemVersion -string "$MACOSX_DEPLOYMENT_TARGET" "$app/Contents/Info.plist"
 fi
 tests/run-mac
-cargo test --locked
-cargo build --locked --release
+cargo test --locked -p frostlight-proto -p frostlight-mac
+cargo build --locked --release -p frostlight-mac
 cp "${CARGO_TARGET_DIR:-target}/release/frostlight" "$app/Contents/MacOS/frostlight"
 # Keep a stable development signature when available. No developer account required.
 identity="${FROSTLIGHT_SIGN:-}"

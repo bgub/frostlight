@@ -369,30 +369,11 @@ class Connections(unittest.TestCase):
         lab.launch()
         self.assertEqual((lab.root / "unlocks").read_text().splitlines(), ["unlocked"])
         self.assertEqual(len(self.streams()), 2)
-        # Private and view-only sessions must never invoke the unlock hook.
+        # View-only sessions must never invoke the unlock hook.
+        lab.configure("studio", view_only=True, unlock_command=[sys.executable, "-c", script])
         (lab.root / "locked-initial").touch()
-        self.assertIn(b"Wake and unlock", lab.launch("--private", expect_error=True))
+        self.assertIn(b"Wake and unlock", lab.launch(expect_error=True))
         self.assertEqual((lab.root / "unlocks").read_text().splitlines(), ["unlocked"])
-
-    def test_private(self):
-        lab = self.lab
-        lab.configure("studio", view_only=False)
-        lab.serve()
-        (lab.root / "no-private").touch()
-        self.assertIn(b"private", lab.launch("--private", expect_error=True))
-        self.assertFalse(self.streams())
-        (lab.root / "no-private").unlink()
-        (lab.root / "drop").touch()
-        self.assertIn(b"First frame presented", lab.launch("--private", expect_error=True))
-        stream, = self.streams()
-        self.assertTrue(stream["request"].endswith(" private"))
-        self.assertEqual(stream["path"], "none")
-        self.assertIn("Synthetic", lab.cli("list", "--private").stdout)
-        self.assertFalse(lab.events("resident", op="targets"))
-        self.assertEqual([row["path"] for row in lab.events("ssh", request="capabilities")],
-                         ["none", "none"])
-        self.assertFalse((lab.root / "cache/frostlight/windows").exists())
-        self.assertFalse((lab.root / "data/applications").exists())
 
 
 if __name__ == "__main__":

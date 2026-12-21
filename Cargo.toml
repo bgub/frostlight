@@ -1,35 +1,28 @@
-[package]
-name = "frostlight"
+[workspace]
+resolver = "3"
+members = [
+    "crates/frostlight-proto",
+    "crates/frostlight-session",
+    "crates/frostlight-mac",
+    "crates/frostlight-linux",
+    "crates/frostlight-launcher",
+    "crates/frostlight-unlock",
+]
+
+[workspace.package]
 version = "0.2.0"
 edition = "2024"
-license = "MPL-2.0"
-publish = false
 
-[dependencies]
-anyhow = "1"
-quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-sha2 = "0.10"
-tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
+[profile.dev]
+debug = 0
 
-[dev-dependencies]
-rcgen = "0.13"
+[profile.release.package.gpui]
+opt-level = 1
 
-[target.'cfg(target_os = "linux")'.dependencies]
-libc = "0.2"
-sdl3-sys = "0.7.4"
-cairo-rs = { version = "0.22", default-features = false }
-opus = "0.4"
-url = "2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-base64 = "0.22"
-tempfile = "3"
+[profile.release.package.frostlight-launcher]
+opt-level = 1
 
-[target.'cfg(target_os = "macos")'.dependencies]
-rcgen = "0.13"
-tempfile = "3"
-
-[build-dependencies]
-cc = "1"
-pkg-config = "0.3"
+# zed-async-tar still requests the old 0.2 interface which relies on
+# libc::ENOATTR, removed on Linux. Forward it to the maintained crate.
+[patch.crates-io]
+xattr = { path = "crates/frostlight-launcher/xattr-compat" }

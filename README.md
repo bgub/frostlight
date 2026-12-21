@@ -10,7 +10,7 @@ real session. Someone at the Mac can see your work, change focus or move the
 pointer. Copy and paste can replace either clipboard.
 
 [Install and uninstall](docs/install.md) · [Compatibility](docs/compatibility.md) ·
-[Security](SECURITY.md) · [Privacy](PRIVACY.md)
+[Security](SECURITY.md)
 
 ## Install with an agent
 
@@ -109,12 +109,11 @@ Audio can include other windows of the same app, or the whole system in
 desktop mode. Use `--mute` to start silently. **Settings → Clipboard and files**
 controls transfers. Use `--no-clipboard` for a single session. File drops
 paste into the active Mac target. Save received files before temporary
-storage is reclaimed. See [Linux controls and file handling](launcher/LINUX.md).
+storage is reclaimed. See [Linux controls and file handling](crates/frostlight-launcher/LINUX.md).
 
-Ordinary mirrors can reconnect after a network interruption. Closing the
-viewer doesn't lock the Mac. [Privacy mode](PRIVACY.md) is an experimental
-visual curtain with failure modes. Unlock the Mac locally (or configure an
-optional `unlock_command` hook in `machines.json`).
+Mirrors can reconnect after a network interruption. Closing the viewer doesn't
+lock the Mac. Unlock the Mac locally, or use `frostlight unlock` (configured as
+an `unlock_command` hook in `machines.json`) to unlock over Apple Screen Sharing.
 
 ## If something goes wrong
 

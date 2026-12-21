@@ -12,31 +12,30 @@ pin or launcher ──► SDL viewer ◄──── SSH ─────► sign
 
 ## Launch and discovery
 
-The [launcher](launcher/src/main.rs) can start the GPUI palette or hand
-selection to the [SDL window picker](src/viewer/picker.rs). The palette
-can exit while the viewer runs. [LaunchIntent](src/connection.rs) carries
-machine and privacy choices through handoffs. See [Linux integration](launcher/LINUX.md).
+The [launcher](crates/frostlight-launcher/src/main.rs) can start the GPUI palette or hand
+selection to the [SDL window picker](crates/frostlight-linux/src/viewer/picker.rs). The palette
+can exit while the viewer runs. [LaunchIntent](crates/frostlight-session/src/connection.rs) carries
+machine choices through handoffs. See [Linux integration](crates/frostlight-launcher/LINUX.md).
 
 The [Linux manager](docs/manager.md) can reuse verified SSH connections
-and briefly cache catalogs. Direct SSH also works. The [Mac bridge](src/host.rs)
+and briefly cache catalogs. Direct SSH also works. The [Mac bridge](crates/frostlight-mac/src/host.rs)
 routes repeated [resident requests](docs/resident-host.md) to a
-[query service](src/host/service.rs) over a same-user socket. A lost reply
+[query service](crates/frostlight-mac/src/host/service.rs) over a same-user socket. A lost reply
 must never trigger another app launch.
 
 ## Streaming and control
 
 Each mirror has a worker, encoder and input state. They share the Mac login,
 pointer, focus and clipboard. [FROST2](docs/transport.md) carries media and
-[paced transfers](docs/pacing.md) over OpenSSH. Private launches require
-confirmed coverage from a separate [curtain helper](PRIVACY.md) and end on
-disconnect. The host blocks input and resizing on view-only streams.
+[paced transfers](docs/pacing.md) over QUIC or OpenSSH. The host blocks input
+and resizing on view-only streams.
 
-[ScreenCaptureKit and VideoToolbox](mac/Video.m) produce H.264 video.
+[ScreenCaptureKit and VideoToolbox](crates/frostlight-mac/mac/Video.m) produce H.264 video.
 [Rate control](docs/adaptive.md) uses frame size, queueing and decode
 acknowledgements. The [FFmpeg decoder](docs/decoder.md) preserves reference
-order. [SDL](src/viewer/display.rs) presents the newest frame. The viewer
+order. [SDL](crates/frostlight-linux/src/viewer/display.rs) presents the newest frame. The viewer
 maps input to the presented geometry and the host rejects stale presses.
 Opus carries 48 kHz stereo audio.
 
-[Bridge.h](mac/Bridge.h) defines Rust and Objective-C ownership. On Linux,
-[native/codec.c](native/codec.c) isolates FFmpeg layout details.
+[Bridge.h](crates/frostlight-mac/mac/Bridge.h) defines Rust and Objective-C ownership. On Linux,
+[native/codec.c](crates/frostlight-linux/native/codec.c) isolates FFmpeg layout details.

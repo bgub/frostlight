@@ -94,8 +94,7 @@ def stream(request):
         (ROOT / "locked").unlink()
         send(b"FAIL2 locked Synthetic lock\n")
         return
-    private = int(request.endswith(" private"))
-    send(f"FROST2 320 200 0 0 0 {private}\n".encode())
+    send(b"FROST2 320 200 0 0 0 0\n")
     frame = (ROOT / "frame.h264").read_bytes()
     if not 0 < len(frame) <= 16384:
         raise ValueError("expected one video chunk")
@@ -140,7 +139,7 @@ def ssh():
     elif request.startswith("wire2 "):
         stream(request)
     elif request == "capabilities":
-        send(b"OLD\n" if flag("no-private") else b"FROST2\n")
+        send(b"FROST2\n")
     else:
         send(reply(request))
 

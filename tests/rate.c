@@ -1,4 +1,4 @@
-#include "../mac/Rate.h"
+#include "../crates/frostlight-mac/mac/Rate.h"
 #include <assert.h>
 
 static void feed(AdaptiveRate *r, int count, double interval, int ack, int decode, int queue, int bytes) {

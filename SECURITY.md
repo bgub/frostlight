@@ -15,12 +15,11 @@ much more access than the window on screen suggests.
    By default it still grants shell access. Keep both systems, the SSH
    client and media libraries up to date.
 3. Grant Screen & System Audio Recording only to the build you trust.
-   Grant Accessibility only for control. Experimental visual privacy
-   also needs local input observation. Test with a disposable document
+   Grant Accessibility only for control. Test with a disposable document
    first. Avoid sensitive work on either device during the test.
-4. Unlock the Mac locally. **The public alpha does not need your Mac
-   password or Apple Screen Sharing.** Cancel any unexpected sign-in
-   prompt. See [sign-in and lock behavior](PRIVACY.md#sign-in-and-lock).
+4. Unlock the Mac locally, or opt in to remote unlock via `frostlight unlock`
+   using Apple Screen Sharing over SSH. Never enter your Mac password into an
+   unexpected prompt.
 
 ## Trust boundaries
 
@@ -51,10 +50,9 @@ much more access than the window on screen suggests.
   viewer trusts incoming clipboard messages without asking separately for
   each one. Verify the selection before pasting and treat received files
   as untrusted. Disable **Clipboard and files** or use `--no-clipboard`
-  when unnecessary. See [storage and retention](PRIVACY.md#clipboard-and-files).
-- **Physical access.** Anyone at an ordinary session can see or interfere
-  with it. An experimental privacy curtain can disappear before the Mac
-  locks. Treat an unconfirmed lock as an unlocked desktop.
+  when unnecessary.
+- **Physical access.** Anyone at the Mac can see or interfere with the shared
+  login session. Closing a viewer does not lock the Mac.
 
 ## If you suspect exposure
 

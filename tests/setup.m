@@ -7,7 +7,7 @@
 
 // Lay out the real setup alert without showing it.
 #define runModal checkLayout
-#import "../mac/Setup.m"
+#import "../crates/frostlight-mac/mac/Setup.m"
 #undef runModal
 
 static int controls;

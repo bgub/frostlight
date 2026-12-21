@@ -1,0 +1,31 @@
+mod auth;
+mod channel;
+mod password;
+mod probe;
+mod service;
+mod tunnel;
+
+use anyhow::{Result, bail};
+use frostlight_session::settings::{Machines, machine_args};
+use std::env;
+
+const USAGE: &str = "usage: frostlight unlock [--machine HOST_OR_ID] <ensure|status|stop|serve>";
+
+fn main() -> Result<()> {
+    let raw: Vec<String> = env::args().skip(1).collect();
+    if matches!(raw.first().map(String::as_str), Some("-h" | "--help")) {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let (selector, rest) = machine_args(raw.into_iter())?;
+    let machines = Machines::load()?;
+    let machine = machines.resolve(selector.as_deref())?;
+
+    match rest.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["ensure"] => service::ensure_unlocked(machine),
+        ["status"] => service::status(machine),
+        ["stop"] => service::stop(machine),
+        ["serve"] => service::serve(machine),
+        _ => bail!("{USAGE}"),
+    }
+}

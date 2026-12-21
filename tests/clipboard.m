@@ -1,5 +1,5 @@
 #define FROSTLIGHT_PASTEBOARD_TEST
-#import "../mac/Clipboard.m"
+#import "../crates/frostlight-mac/mac/Clipboard.m"
 #include <assert.h>
 
 int main(void) {

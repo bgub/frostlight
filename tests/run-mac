@@ -16,16 +16,11 @@ run() {
     "$stage/$name"
 }
 
-run audio     -fobjc-arc -Wall -I"$OPUS_PREFIX/include" tests/audio.m mac/Audio.m "$OPUS_PREFIX/lib/libopus.a" -framework Cocoa -framework CoreMedia
+run audio     -fobjc-arc -Wall -I"$OPUS_PREFIX/include" tests/audio.m crates/frostlight-mac/mac/Audio.m "$OPUS_PREFIX/lib/libopus.a" -framework Cocoa -framework CoreMedia
 run rate      -Wall -Wextra -Werror tests/rate.c
 run corners   -Wall -Wextra -Werror tests/corners.c
 run display   -Wall -Wextra -Werror tests/display.c
 run window    -Wall -Wextra -Werror tests/window.c -framework CoreGraphics
-run privacy   -Wall -Wextra -Werror tests/privacy.c -framework CoreGraphics -lm
 run setup     -fobjc-arc -Wall tests/setup.m -framework Cocoa -framework SystemConfiguration
 run clipboard -fobjc-arc -Wall tests/clipboard.m -framework Cocoa
-
-clang -fobjc-arc -Wall -Wextra -Werror tests/privacy-session.m -framework Cocoa -framework QuartzCore -o "$stage/privacy-session"
-for mode in denied lost worker-death ""; do
-    "$stage/privacy-session" ${mode:+"$mode"}
-done
+run unlock    -fobjc-arc -Wall -Wextra -Werror tests/unlock.m -framework Cocoa -framework SystemConfiguration -framework IOKit

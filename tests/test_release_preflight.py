@@ -20,12 +20,13 @@ class Preflight(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name).resolve() / "checkout"
         self.tree = self.root.parent / "export"
-        self.names = set(runpy.run_path(str(ROOT / CHECK))["REQUIRED"])
+        mod = runpy.run_path(str(ROOT / CHECK))
+        self.names = set(mod["REQUIRED"])
+        copy_files = {EXPORT, CHECK, "THIRD_PARTY_NOTICES.md", "Cargo.lock", "Cargo.toml", *mod["CRATES"]}
         for name in self.names:
             target = self.root / name
             target.parent.mkdir(parents=True, exist_ok=True)
-            if name in {EXPORT, CHECK, "THIRD_PARTY_NOTICES.md", "Cargo.lock", "launcher/Cargo.lock",
-                        "Cargo.toml", "launcher/Cargo.toml"}:
+            if name in copy_files:
                 shutil.copy(ROOT / name, target)
             else:
                 target.write_text("fixture\n")
@@ -67,7 +68,7 @@ class Preflight(unittest.TestCase):
         for base, error in [(self.tree, "export differs"), (self.root, "Cannot verify")]:
             file = base / "SECURITY.md"
             file.unlink()
-            file.symlink_to(base / "PRIVACY.md")
+            file.symlink_to(base / "THIRD_PARTY_NOTICES.md")
             self.check("--tree", self.tree, failure=error)
 
     def test_sensitive_content_redacted(self):
@@ -99,18 +100,18 @@ class Preflight(unittest.TestCase):
         self.check("--release", failure="unmodified Mozilla")
         shutil.copy(ROOT / "LICENSE", license_file)
         self.check("--release")
-        (self.root / "launcher/Cargo.toml").write_text("[package]\n")
+        (self.root / "crates/frostlight-launcher/Cargo.toml").write_text("[package]\n")
         self.check("--release", failure="package metadata")
         (self.root / "THIRD_PARTY_NOTICES.md").write_text("altered")
         self.check(failure="Opus")
 
     def test_regression_coverage_and_origin(self):
-        self.names.remove("tests/privacy.c")
+        self.names.remove("tests/clipboard.m")
         self.manifest()
         lock = self.root / "Cargo.lock"
         lock.write_text(lock.read_text().replace("registry+", "git+", 1))
         output = self.check(failure="review package origins")
-        self.assertIn("tests/privacy.c", output)
+        self.assertIn("tests/clipboard.m", output)
 
 
 if __name__ == "__main__":

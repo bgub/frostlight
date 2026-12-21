@@ -13,17 +13,35 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCKS = {
-    "Cargo.lock": {("frostlight", None)},
-    "launcher/Cargo.lock": {("frostlight-launcher", None), ("xattr", "0.2.3")},
+    "Cargo.lock": {
+        ("frostlight-proto", None),
+        ("frostlight-session", None),
+        ("frostlight-mac", None),
+        ("frostlight-linux", None),
+        ("frostlight-launcher", None),
+        ("frostlight-unlock", None),
+        ("xattr", "0.2.3"),
+    },
 }
+CRATES = (
+    "crates/frostlight-proto/Cargo.toml",
+    "crates/frostlight-session/Cargo.toml",
+    "crates/frostlight-mac/Cargo.toml",
+    "crates/frostlight-linux/Cargo.toml",
+    "crates/frostlight-launcher/Cargo.toml",
+    "crates/frostlight-unlock/Cargo.toml",
+)
 REQUIRED = {
-    *LOCKS, "Cargo.toml", "launcher/Cargo.toml", "launcher/xattr-compat/src/lib.rs",
-    "launcher/xattr-compat/Cargo.toml", "launcher/tests/cli.rs",
-    "SECURITY.md", "PRIVACY.md", "docs/licensing.md", "THIRD_PARTY_NOTICES.md",
+    *LOCKS, "Cargo.toml", *CRATES,
+    "crates/frostlight-launcher/xattr-compat/Cargo.toml",
+    "crates/frostlight-launcher/xattr-compat/src/lib.rs",
+    "crates/frostlight-launcher/tests/cli.rs",
+    "SECURITY.md", "docs/licensing.md", "THIRD_PARTY_NOTICES.md",
     "scripts/alpha-source", "scripts/alpha-source.files", "scripts/release-preflight",
     "tests/test_release_preflight.py", "tests/check-bridge", "tests/install-linux",
-    "tests/run-mac", "tests/tray", "tests/manager.py", "tests/privacy.c",
-    "tests/privacy-session.m", "tests/clipboard.m", "src/viewer/outbound/pacing_tests/ssh.rs",
+    "tests/run-mac", "tests/tray", "tests/manager.py", "tests/clipboard.m",
+    "tests/unlock.m", "linux/frostlight-password",
+    "crates/frostlight-linux/src/viewer/outbound/pacing_tests/ssh.rs",
     "tests/doctor", "tests/manager_fake.py", "tests/manager_fixture.py",
     "tests/test_alpha_source.py",
 }
@@ -134,7 +152,7 @@ def findings(names, release):
         content = data.decode()
         if release and name == "LICENSE" and hashlib.sha256(data).hexdigest() != MPL_TEXT:
             yield "LICENSE: expected unmodified Mozilla MPL 2.0 text"
-        if release and name in {"Cargo.toml", "launcher/Cargo.toml"}:
+        if release and name in CRATES:
             if tomllib.loads(content)["package"].get("license") != "MPL-2.0":
                 yield f"{name}: expected MPL-2.0 package metadata"
         if name in LOCKS and not check_lock(name, content):
@@ -145,9 +163,9 @@ def findings(names, release):
                 yield f"{name}: missing or changed Opus 1.6.1 COPYING"
         for number, line in enumerate(content.splitlines(), 1):
             # Narrow exceptions for synthetic test inputs and a public specification URL.
-            if name == "src/connection.rs" and 'for s in ["mac", "work_mac"' in line:
+            if name == "crates/frostlight-session/src/connection.rs" and 'for s in ["mac", "work_mac"' in line:
                 line = line.replace('"10.' '1.2.3"', '')
-            if name == "src/settings.rs":
+            if name == "crates/frostlight-session/src/settings.rs":
                 line = line.replace("/home/" "A B%", "")
             if name == "ARCHITECTURE.md":
                 line = re.sub(r"https://learn\.microsoft\.com/en-us/openspecs/windows_protocols/"

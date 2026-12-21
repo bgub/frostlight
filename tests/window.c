@@ -1,4 +1,4 @@
-#include "../mac/WindowGeometry.h"
+#include "../crates/frostlight-mac/mac/WindowGeometry.h"
 #include <assert.h>
 
 int main(void) {
@@ -75,7 +75,6 @@ int main(void) {
         .wid = 2580,
         .layer = kCGFloatingWindowLevel,
         .rect = preview,
-        .privacyOk = true,
     };
     // Floating QuickLook preview spawns a floating window once, then is ignored.
     assert(classifyCompanion(base, parent, 527, 0, 2580, 0, true, 0, 0, 100.0) ==
@@ -83,11 +82,6 @@ int main(void) {
     CompanionCandidate spawned = base;
     spawned.alreadySpawned = true;
     assert(classifyCompanion(spawned, parent, 527, 0, 2580, 0, true, 0, 0, 100.0) ==
-           CompanionIgnore);
-    // Privacy violation blocks spawning and compositing.
-    CompanionCandidate offVirtual = base;
-    offVirtual.privacyOk = false;
-    assert(classifyCompanion(offVirtual, parent, 527, 0, 2580, 0, true, 0, 0, 100.0) ==
            CompanionIgnore);
     // Unrelated focused layer-0 sibling must not trigger floating spawn from `selected`.
     assert(classifyCompanion(base, parent, 527, 0, 999, 0, false, 0, 0, 100.0) == CompanionIgnore);
@@ -103,7 +97,6 @@ int main(void) {
         .wid = 3000,
         .layer = kCGNormalWindowLevel,
         .rect = preview,
-        .privacyOk = true,
         .appearedAt = 100.10,
     };
     assert(classifyCompanion(child0, parent, 527, 0, 3000, 0, true, 100.0, 0, 100.20) ==
@@ -116,7 +109,6 @@ int main(void) {
         .wid = 400,
         .layer = kCGModalPanelWindowLevel,
         .rect = preview,
-        .privacyOk = true,
     };
     assert(classifyCompanion(dlg, parent, 527, 0, 400, 400, true, 0, 0, 100.0) ==
            CompanionComposite);
@@ -124,7 +116,6 @@ int main(void) {
         .wid = 500,
         .layer = kCGPopUpMenuWindowLevel,
         .rect = CGRectMake(500, 500, 200, 200),
-        .privacyOk = true,
     };
     assert(classifyCompanion(menu, parent, 527, 0, 400, 400, true, 0, 0, 100.0) ==
            CompanionComposite);

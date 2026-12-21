@@ -16,13 +16,14 @@ import sys
 import tarfile
 import tempfile
 
-VIEWER, LAUNCHER = "frostlight", "frostlight-launcher"
+VIEWER, LAUNCHER, UNLOCK = "frostlight", "frostlight-launcher", "frostlight-unlock"
 ARCH = os.uname().machine
-EXECUTABLES = (VIEWER, LAUNCHER, "install-linux", "frostlight-tray",
-               "frostlight-drop", "packaging/doctor")
-PAYLOAD = (*EXECUTABLES, "frostlight.desktop", "frostlight-manager.service",
+EXECUTABLES = (VIEWER, LAUNCHER, UNLOCK, "install-linux", "linux/frostlight-tray",
+               "linux/frostlight-drop", "linux/frostlight-password", "packaging/doctor")
+PAYLOAD = (*EXECUTABLES, "linux/frostlight.desktop", "linux/frostlight-manager.service",
            "docs/install.md", "docs/decoder.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "ARCH")
-COMMANDS = (VIEWER, LAUNCHER, "frostlight-tray", "frostlight-drop", "doctor")
+COMMANDS = (VIEWER, LAUNCHER, UNLOCK, "frostlight-tray", "frostlight-drop",
+            "frostlight-password", "doctor")
 
 
 class Layout:
@@ -160,21 +161,23 @@ def uninstall(layout, owned):
     reload_systemd(layout)
 
 
-def install_files(layout, owned, viewer, launcher):
-    tray = Path("frostlight-tray").read_text(encoding="utf-8")
-    text = Path(layout.menu.name).read_text(encoding="utf-8").replace(
+def install_files(layout, owned, viewer, launcher, unlock):
+    tray = Path("linux/frostlight-tray").read_text(encoding="utf-8")
+    text = Path("linux", layout.menu.name).read_text(encoding="utf-8").replace(
         "Exec=frostlight ", f"Exec={desktop_exec(layout.cli)} "
     )
     hidden = text.split("Actions=", 1)[0] + "NoDisplay=true\nX-Frostlight-Palette=true\n"
     files = {
         layout.lib / VIEWER: viewer,
         layout.lib / LAUNCHER: launcher,
+        layout.lib / UNLOCK: unlock,
         layout.lib / "doctor": Path("packaging/doctor"),
-        layout.lib / "frostlight-drop": Path("frostlight-drop"),
+        layout.lib / "frostlight-drop": Path("linux/frostlight-drop"),
+        layout.lib / "frostlight-password": Path("linux/frostlight-password"),
         layout.lib / "frostlight-tray": tray,
         layout.menu: desktop(layout.menu, text),
         layout.palette: desktop(layout.palette, hidden),
-        layout.unit: Path(layout.unit.name).read_text(),
+        layout.unit: Path("linux", layout.unit.name).read_text(),
     }
     links = {
         layout.cli: str(layout.lib / VIEWER),
@@ -218,16 +221,30 @@ def build(package):
         if not re.search(r"\s", str(registry)):
             env["CFLAGS"] = f"{env.get('CFLAGS', '')} -ffile-prefix-map={registry}=/cargo"
     programs = {}
-    for name, crate in ((VIEWER, "."), (LAUNCHER, "launcher")):
-        out = target if name == VIEWER else Path(os.getenv("FROSTLIGHT_LAUNCHER_TARGET_DIR", target)).resolve()
-        for command in ("test", "build"):
-            subprocess.run(["cargo", command, "--locked", "--release", "--manifest-path",
-                            Path(crate) / "Cargo.toml", "--target-dir", out], env=env, check=True)
-        programs[name] = out / "release" / name
-        if package:
-            binary = programs[name].read_bytes()
-            if any(os.fsencode(p) + b"/" in binary for p in (registry, Path.cwd(), Path.home())):
-                sys.exit(f"Local path in {name}. Check RUSTFLAGS and rebuild in a fresh target directory.")
+    groups = (
+        (
+            target,
+            ["-p", "frostlight-proto", "-p", "frostlight-session", "-p", "frostlight-linux", "-p", "frostlight-unlock"],
+            ["-p", "frostlight-linux", "-p", "frostlight-unlock"],
+            (VIEWER, UNLOCK),
+        ),
+        (
+            Path(os.getenv("FROSTLIGHT_LAUNCHER_TARGET_DIR", target)).resolve(),
+            ["-p", "frostlight-launcher"],
+            ["-p", "frostlight-launcher"],
+            (LAUNCHER,),
+        ),
+    )
+    for out, test_pkgs, build_pkgs, bins in groups:
+        for command, pkgs in (("test", test_pkgs), ("build", build_pkgs)):
+            subprocess.run(["cargo", command, "--locked", "--release", *pkgs,
+                            "--target-dir", out], env=env, check=True)
+        for name in bins:
+            programs[name] = out / "release" / name
+            if package:
+                binary = programs[name].read_bytes()
+                if any(os.fsencode(p) + b"/" in binary for p in (registry, Path.cwd(), Path.home())):
+                    sys.exit(f"Local path in {name}. Check RUSTFLAGS and rebuild in a fresh target directory.")
     return programs
 
 
@@ -267,21 +284,23 @@ def prebuilt():
         sys.exit("Package checksum mismatch. Extract a fresh copy of the verified archive.")
     if data["ARCH"].strip() != ARCH.encode():
         sys.exit(f"Package architecture does not match {ARCH}. Build from source on this machine.")
-    return {name: Path.cwd() / name for name in (VIEWER, LAUNCHER)}
+    return {name: Path.cwd() / name for name in (VIEWER, LAUNCHER, UNLOCK)}
 
 
 def validate(programs, stage):
-    for script in ("packaging/doctor", "frostlight-tray", "frostlight-drop"):
+    for script in ("packaging/doctor", "linux/frostlight-tray", "linux/frostlight-drop",
+                   "linux/frostlight-password"):
         compile(Path(script).read_bytes(), script, "exec")
     # Loading the real binaries catches ABI and loader errors without parsing
     # ldd output. Keep local SDL library paths, but no live session or bus.
     env = {"HOME": str(stage)}
     if "LD_LIBRARY_PATH" in os.environ:
         env["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH"]
-    try:
-        subprocess.check_output([programs[LAUNCHER], "--help"], env=env, timeout=10)
-    except (OSError, subprocess.SubprocessError) as error:
-        sys.exit(f"Cannot load {LAUNCHER}: {error}. Check runtime libraries or build locally.")
+    for name in (LAUNCHER, UNLOCK):
+        try:
+            subprocess.check_output([programs[name], "--help"], env=env, timeout=10)
+        except (OSError, subprocess.SubprocessError) as error:
+            sys.exit(f"Cannot load {name}: {error}. Check runtime libraries or build locally.")
     try:
         subprocess.run([programs[VIEWER], "--test"], env=env, check=True, timeout=10)
     except (OSError, subprocess.SubprocessError) as error:
@@ -293,7 +312,7 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--package", metavar="OUTPUT_DIRECTORY")
     modes.add_argument("--uninstall", action="store_true")
-    modes.add_argument("--commit", nargs=2, metavar=("VIEWER", "LAUNCHER"),
+    modes.add_argument("--commit", nargs=3, metavar=("VIEWER", "LAUNCHER", "UNLOCK"),
                        help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.package == "":
@@ -321,7 +340,7 @@ def main():
         if output:
             make_package(output, programs)
         else:
-            install_files(layout, read_receipt(layout), programs[VIEWER], programs[LAUNCHER])
+            install_files(layout, read_receipt(layout), programs[VIEWER], programs[LAUNCHER], programs[UNLOCK])
             print("Installed ~/.local/bin/frostlight. Run frostlight doctor SSH_ALIAS or frostlight launcher.")
 
 

@@ -6,8 +6,9 @@ root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 export HOME="$root" XDG_RUNTIME_DIR="$root" XDG_CONFIG_HOME="$root/config" XDG_DATA_HOME="$root/data"
 unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET HYPRLAND_INSTANCE_SIGNATURE FROSTLIGHT_DEV_DIR DBUS_SESSION_BUS_ADDRESS
-cp frostlight.desktop frostlight-tray frostlight-drop frostlight-manager.service install-linux "$root/"
-mkdir "$root/packaging"
+cp install-linux "$root/"
+mkdir "$root/linux" "$root/packaging"
+cp linux/frostlight.desktop linux/frostlight-tray linux/frostlight-drop linux/frostlight-password linux/frostlight-manager.service "$root/linux/"
 cp packaging/doctor "$root/packaging/"
 cd "$root"
 cat > frostlight <<'EOF'
@@ -32,10 +33,11 @@ exec "$@"
 EOF
 chmod +x systemd-run
 cp frostlight frostlight-launcher
-python3 install-linux --commit frostlight frostlight-launcher
+cp frostlight frostlight-unlock
+python3 install-linux --commit frostlight frostlight-launcher frostlight-unlock
 tray="$HOME/.local/lib/frostlight/frostlight-tray"
 test -x "$tray"
-cmp frostlight-manager.service "$XDG_DATA_HOME/systemd/user/frostlight-manager.service"
+cmp linux/frostlight-manager.service "$XDG_DATA_HOME/systemd/user/frostlight-manager.service"
 echo original > frostlight.log
 code=0
 .local/bin/frostlight manager stop 2>err || code=$?

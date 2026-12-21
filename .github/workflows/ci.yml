@@ -101,9 +101,9 @@ jobs:
           pkg-config --modversion sdl3 libavcodec libavutil
           weston --version
           tests/check-bridge
-          cargo test --locked
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo build --release --locked
+          cargo test --locked -p frostlight-proto -p frostlight-session -p frostlight-linux -p frostlight-unlock
+          cargo clippy --locked --all-targets -p frostlight-proto -p frostlight-session -p frostlight-linux -p frostlight-unlock -- -D warnings
+          cargo build --release --locked -p frostlight-linux -p frostlight-unlock
           # Includes the --test first-frame probe with no display or user session.
           python3 tests/manager.py
 

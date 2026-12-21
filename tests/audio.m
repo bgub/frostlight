@@ -1,4 +1,4 @@
-#import "../mac/Host.h"
+#import "../crates/frostlight-mac/mac/Host.h"
 #include <assert.h>
 #include <math.h>
 #import <opus/opus.h>

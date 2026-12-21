@@ -39,9 +39,9 @@ unset CARGO_TARGET_DIR
 export TMPDIR=/tmp CARGO_BUILD_JOBS=2
 export SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy
 export SDL_RENDER_DRIVER=software FROSTLIGHT_DECODER=software
-cargo test --locked
-cargo clippy --locked --all-targets -- -D warnings
-cargo build --release --locked
+cargo test --locked -p frostlight-proto -p frostlight-session -p frostlight-linux
+cargo clippy --locked --all-targets -p frostlight-proto -p frostlight-session -p frostlight-linux -- -D warnings
+cargo build --release --locked -p frostlight-linux
 FROSTLIGHT_TEST_WESTON=1 python3 -B tests/manager.py
 ```
 

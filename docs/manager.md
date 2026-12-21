@@ -33,8 +33,7 @@ apply the change.
 | offline | Connection failed or was lost, retry pending |
 
 **Stopping or reconnecting can interrupt viewers using that connection.**
-An ordinary viewer can reconnect directly. Private launches, including their
-capability checks, use independent connections. The next ordinary request can
+An established viewer can reconnect directly. The next request can
 start the service again. Set `FROSTLIGHT_MANAGER=0` to bypass it for a launch.
 This leaves any existing manager running.
 
@@ -66,7 +65,7 @@ manager never sign in or lock the Mac.
   second. Each of up to 16 managed Macs gets at most 8 MiB of cache. Larger
   replies up to 32 MiB pass through uncached. A stream launch, connection
   loss, sign-in check completion or changes to the machine invalidate its
-  cache. Private requests bypass it. The manager stores no previews, media,
+  cache. The manager stores no previews, media,
   inputs, clipboard contents or credentials.
 - The local socket is `$XDG_RUNTIME_DIR/frostlight/manager.sock`. Both peers
   check the Linux UID. Machine requests must match the saved ID and host.

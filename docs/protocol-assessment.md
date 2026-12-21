@@ -5,7 +5,7 @@ transfers between two machines that can already reach each other. OpenSSH
 handles authentication and encryption. The same SSH configuration works
 for the launcher, pinned shortcuts and command-line viewer.
 
-[FROST2](transport.md) adds explicit privacy readiness, bounded records and
+[FROST2](transport.md) adds bounded records and
 stale-input checks. Reliable ordered delivery still has a cost. A file
 upload can delay acknowledgements. [Pacing](pacing.md) gives small control
 records time to get through between chunks. Independent SSH commands can

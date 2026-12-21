@@ -11,4 +11,4 @@ radii inside. Apply the desktop theme when available.
 - Keep connection health and relevant shortcuts in the footer. Show whether
   an action pins an entry to the Linux menu or favorites it in the palette.
 - Keep viewer controls independent of the launcher. See
-  [Linux integration](launcher/LINUX.md) for focus and shortcut behavior.
+  [Linux integration](crates/frostlight-launcher/LINUX.md) for focus and shortcut behavior.

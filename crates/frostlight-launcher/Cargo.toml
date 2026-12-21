@@ -1,0 +1,21 @@
+[package]
+name = "frostlight-launcher"
+version.workspace = true
+edition.workspace = true
+license = "MPL-2.0"
+publish = false
+
+[[bin]]
+name = "frostlight-launcher"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+frostlight-session = { path = "../frostlight-session" }
+gpui = { version = "=0.2.2", default-features = false, features = ["wayland"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

@@ -15,7 +15,8 @@ import time
 ID = "0123456789abcdef"
 HOST = "studio"
 BUNDLE = "org.example.Pattern"
-BINARY = Path(__file__).resolve().parents[1] / "target/release/frostlight"
+TARGET = Path(os.environ["CARGO_TARGET_DIR"]) if os.environ.get("CARGO_TARGET_DIR") else Path(__file__).resolve().parents[1] / "target"
+BINARY = TARGET / "release/frostlight"
 
 
 def until(check, timeout=5, interval=.04):

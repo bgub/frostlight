@@ -1,0 +1,18 @@
+[package]
+name = "frostlight-mac"
+version.workspace = true
+edition.workspace = true
+license = "MPL-2.0"
+publish = false
+
+[[bin]]
+name = "frostlight"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+frostlight-proto = { path = "../frostlight-proto" }
+tempfile = "3"
+
+[build-dependencies]
+cc = "1"

@@ -44,10 +44,10 @@ patches. Vendoring dependencies or distributing packages adds obligations.
 
 ### Local patch and Rust dependencies
 
-`launcher/Cargo.toml` patches the old `xattr` dependency of
+`Cargo.toml` patches the old `xattr` dependency of
 [zed-async-tar](https://docs.rs/crate/zed-async-tar/0.5.0-zed).
-The [local package](../launcher/xattr-compat/Cargo.toml) occupies version
-0.2.3 and [re-exports](../launcher/xattr-compat/src/lib.rs) the registry
+The [local package](../crates/frostlight-launcher/xattr-compat/Cargo.toml) occupies version
+0.2.3 and [re-exports](../crates/frostlight-launcher/xattr-compat/src/lib.rs) the registry
 [xattr 1.7.0](https://docs.rs/crate/xattr/1.7.0/source/Cargo.toml).
 Its one-line adapter contains no upstream implementation. The local version
 number alone does not establish provenance or license. Both upstream xattr
@@ -64,26 +64,16 @@ licenses, including [ring](https://docs.rs/crate/ring/0.17.14) and
 `unicode-ident`. The lockfiles include MPL-2.0 packages `option-ext`,
 `cbindgen` and `dwrote`. Determine which actually ship for each target.
 
-### Apple sign-in and Pippin
+### Remote unlock (`frostlight-unlock`)
 
-The excluded development client used
-[Pippin's protocol implementation at 9c463a4](https://github.com/jonesy827/pippin/tree/9c463a4e552c25d791b82309dc849d7d7c675acd/src/proto)
-as an interoperability reference. Its [manifest](https://github.com/jonesy827/pippin/blob/9c463a4e552c25d791b82309dc849d7d7c675acd/Cargo.toml)
-declares AGPL-3.0-or-later. Its [credits](https://github.com/jonesy827/pippin/blob/9c463a4e552c25d791b82309dc849d7d7c675acd/README.md)
-also identify iShareScreen research. Local experimental patches include
-upstream context. Keep the patches and modified builds out of the alpha.
-
-The public tree contains no Apple sign-in helper, console-state header,
-password prompt, or Pippin code. No Pippin library is linked. Before including
-any of the omitted material,
-establish the origin of the authentication, handshake, display messages,
-record handling and fixtures. Shared wire constants alone cannot resolve
-whether expressive code was adapted. Document independent implementation
-or obtain suitable rights. If distributing covered changes, review the
-[pinned AGPL](https://github.com/jonesy827/pippin/blob/9c463a4e552c25d791b82309dc849d7d7c675acd/LICENSE)
-§§4–6 and 13 for license and change notices, corresponding source, and the
-source offer to remote users of qualifying modified programs. Process
-separation alone does not settle these questions.
+The optional remote Mac unlock crate (`crates/frostlight-unlock`), its GTK3
+password prompt (`linux/frostlight-password`), and the Mac console/modifier
+probes (`crates/frostlight-mac/mac/UnlockSession.h`, `Unlock.m`, `tests/unlock.m`)
+are clean-room MPL-2.0 implementations written from a wire-protocol specification
+using pure-Rust cryptographic crates (`aes`, `hmac`, `pbkdf2`, `rsa`, `sha1`,
+`sha2`, `num-bigint`, `subtle`, `zeroize`) with no OpenSSL or AGPL dependencies.
+The legacy excluded `apple-session/` development directory remains outside the
+public manifest.
 
 ## Before distributing binaries
 
