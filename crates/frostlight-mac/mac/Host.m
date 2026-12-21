@@ -1,6 +1,7 @@
 #import "Host.h"
 #import "DisplayPolicy.h"
 #include <stdatomic.h>
+#include <unistd.h>
 
 #import <QuartzCore/QuartzCore.h>
 
@@ -127,6 +128,21 @@ static bool createDisplay(unsigned serial, NSString *name) {
         return false;
     screen = monitor.displayID;
     return screen != kCGNullDirectDisplay;
+}
+
+// Create a secondary (non-primary) HiDPI virtual display for an individual
+// mirrored window so it can resize freely at 2x Retina without disturbing the
+// primary monitor or system dialogs. Destroyed automatically when this worker exits.
+CGDirectDisplayID createWindowStage(int pixelW, int pixelH) {
+    width = pixelW;
+    height = pixelH;
+    unsigned serial = 0x46570000u | ((unsigned)getpid() & 0xFFFFu);
+    if (!createDisplay(serial, @"frostlight Stage")) {
+        monitor = nil;
+        screen = kCGNullDirectDisplay;
+        return kCGNullDirectDisplay;
+    }
+    return screen;
 }
 
 static bool isPrimary(CGDirectDisplayID id) {

@@ -8,6 +8,7 @@
 void sendGreeting(int width, int height, bool allowed, CGSize points);
 void startReader(CGDirectDisplayID screen, bool allowed);
 CGDirectDisplayID onlineMainDisplay(void);
+CGDirectDisplayID createWindowStage(int pixelW, int pixelH);
 NSScreen *screenForDisplay(CGDirectDisplayID displayID);
 NSString *cleanTextField(NSString *value);
 void sendPacket(NSData *packet);

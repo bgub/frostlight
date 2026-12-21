@@ -739,6 +739,48 @@ void trackWindow(void) {
     }
 }
 
+// Stage controllable layer-0 app windows onto a secondary 3840x2560 (1920x1280 @2x)
+// virtual display so they can resize freely at Retina scale without hitting the
+// primary screen's Dock/visibleFrame ceiling or being occluded by desktop windows.
+static void stageWindowIfEligible(void) {
+    if (!mirror.window || mirror.layer != 0 ||
+        [attribute(mirror.window, CFSTR("AXFullScreen")) boolValue])
+        return;
+    CGRect current, server;
+    if (!windowFrame(&current) || !serverFrame(&server) || CGRectIsEmpty(server))
+        return;
+    CGDirectDisplayID stageID = createWindowStage(3840, 2560);
+    if (!stageID)
+        return;
+    CGRect stageBounds = CGRectZero;
+    for (int i = 0; i < 20; i++) {
+        if (CGDisplayIsOnline(stageID) && CGDisplayIsActive(stageID)) {
+            stageBounds = CGDisplayBounds(stageID);
+            if (!CGRectIsEmpty(stageBounds))
+                break;
+        }
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.015]];
+    }
+    if (CGRectIsEmpty(stageBounds))
+        return;
+    NSScreen *stageScreen = screenForDisplay(stageID);
+    CGRect area = stageScreen
+                      ? windowWorkArea(stageBounds, stageScreen.frame, stageScreen.visibleFrame)
+                      : CGRectMake(stageBounds.origin.x, stageBounds.origin.y + 30.,
+                                   stageBounds.size.width, MAX(1., stageBounds.size.height - 30.));
+    CGRect axArea = accessibilityArea(area, server, current);
+    CGPoint targetOrigin = CGPointMake(axArea.origin.x + 20., axArea.origin.y + 20.);
+    setWindowValue(kAXPositionAttribute, kAXValueCGPointType, &targetOrigin);
+    for (int i = 0; i < 12; i++) {
+        CGRect moved;
+        if (serverFrame(&moved) && CGRectIntersectsRect(moved, stageBounds)) {
+            shared.bounds = moved;
+            return;
+        }
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.015]];
+    }
+}
+
 void startWindow(SCWindow *target, int rate, bool allowed) {
     mirror = (MirrorState){.selected = target.windowID, .layer = (int)target.windowLayer};
     shared = (SharedState){.bounds = target.frame};
@@ -752,8 +794,10 @@ void startWindow(SCWindow *target, int rate, bool allowed) {
     spawnedChildren = [NSMutableSet set];
     unshareable = [NSMutableSet set];
     scanOwnerWindowsAbove(NO, monotonicSeconds());
-    if (allowed)
+    if (allowed) {
         attachInput();
+        stageWindowIfEligible();
+    }
     CGSize size = pixels(shared.bounds.size);
     bool control = mirror.window != NULL;
     sendGreeting(size.width, size.height, control, shared.bounds.size);

@@ -321,7 +321,7 @@ int32_t frostlightUnlockProbe(uint64_t sessionID, uint64_t displayID) {
             if (frostlightShiftProbeStep(&probe, flags, elapsedMs)) {
                 break;
             }
-            if (elapsedMs >= 400) {
+            if ((probe.edges == 0 && elapsedMs >= 220) || elapsedMs >= 400) {
                 break;
             }
             usleep(5 * 1000);

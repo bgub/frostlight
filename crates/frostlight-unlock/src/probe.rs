@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const PROBE_DELAYS_MS: [u64; 6] = [120, 450, 950, 1650, 2600, 3800];
+const PROBE_DELAYS_MS: [u64; 8] = [150, 500, 900, 1350, 1850, 2350, 3000, 3800];
 const SERVER_READY_TIMEOUT: Duration = Duration::from_secs(4);
 const PROBE_READ_TIMEOUT: Duration = Duration::from_secs(3);
 const OBSERVE_MAX_RETRIES: usize = 8;
@@ -54,11 +54,10 @@ pub struct ObservedConsole {
 }
 
 impl ConsoleStatus {
-    pub fn has_active_single_display(&self) -> bool {
-        matches!(
-            self.displays.as_slice(),
-            [d] if d.main && d.active && !d.asleep
-        )
+    pub fn has_active_main_display(&self) -> bool {
+        self.displays
+            .iter()
+            .any(|d| d.main && d.active && !d.asleep)
     }
 
     pub fn display_ready_for(&self, size: (u32, u32)) -> bool {
@@ -66,6 +65,17 @@ impl ConsoleStatus {
             self.displays.as_slice(),
             [d] if d.main && d.active && !d.asleep && d.pixels_w == size.0 && d.pixels_h == size.1
         )
+    }
+
+    pub fn unlock_display_active(&self, display_id: u64, size: (u32, u32)) -> bool {
+        self.displays.iter().any(|d| {
+            d.id == display_id
+                && d.main
+                && d.active
+                && !d.asleep
+                && d.pixels_w == size.0
+                && d.pixels_h == size.1
+        })
     }
 
     pub fn main_display_id(&self) -> Option<u64> {
@@ -502,11 +512,16 @@ mod tests {
         no_secure.secure_login = false;
         assert!(!no_secure.can_submit(100008, "alice", 2, size));
 
-        // Multiple displays or wrong resolution rejected.
+        // Multiple displays rejected during login, but secondary window stage allowed post-unlock.
         let mut two_displays = st.clone();
-        two_displays.displays.push(sample_display(3));
+        let mut stage = sample_display(3);
+        stage.main = false;
+        two_displays.displays.push(stage);
         assert!(!two_displays.display_ready_for(size));
         assert!(!two_displays.can_submit(100008, "alice", 2, size));
+        assert!(two_displays.unlock_display_active(2, size));
+        assert!(two_displays.has_active_main_display());
+        assert!(!two_displays.unlock_display_active(3, size));
 
         let mut wrong_res = st.clone();
         wrong_res.displays[0].pixels_w = 1920;

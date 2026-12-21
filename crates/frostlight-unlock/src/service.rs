@@ -184,7 +184,7 @@ pub fn ensure_unlocked(machine: &Machine) -> Result<()> {
     if unit_active(&unit) {
         let obs = probe::observe(machine, None)?;
         ensure!(
-            !obs.locked && obs.status.has_active_single_display(),
+            !obs.locked && obs.status.has_active_main_display(),
             "Unlock service is running, but Mac virtual display is not unlocked and ready"
         );
         return Ok(());
@@ -253,7 +253,7 @@ pub fn stop(machine: &Machine) -> Result<()> {
     let prev = probe::observe(machine, None).ok();
     let was_unlocked_virtual = prev
         .as_ref()
-        .is_some_and(|o| !o.locked && o.status.has_active_single_display());
+        .is_some_and(|o| !o.locked && o.status.has_active_main_display());
 
     let unit = unit_name(machine);
     let _ = Command::new("systemctl")
@@ -353,7 +353,7 @@ pub fn serve(machine: &Machine) -> Result<()> {
         reader_flag.store(false, Ordering::SeqCst);
     });
 
-    loop {
+    let unlock_display_id = loop {
         if !reader_alive.load(Ordering::SeqCst) {
             drop(pending);
             bail!("Screen Sharing control channel closed");
@@ -361,7 +361,7 @@ pub fn serve(machine: &Machine) -> Result<()> {
 
         let obs = probe::observe(machine, Some((session_id, &user)))?;
         if !obs.locked && obs.status.display_ready_for(target_size) {
-            break;
+            break obs.status.displays[0].id;
         }
 
         if pending.is_some()
@@ -384,7 +384,7 @@ pub fn serve(machine: &Machine) -> Result<()> {
 
                 let fresh = probe::observe(machine, Some((session_id, &user)))?;
                 if !fresh.locked && fresh.status.display_ready_for(target_size) {
-                    break;
+                    break fresh.status.displays[0].id;
                 }
                 ensure!(
                     fresh
@@ -403,7 +403,7 @@ pub fn serve(machine: &Machine) -> Result<()> {
             bail!("Timed out waiting for Mac to unlock");
         }
         thread::sleep(STARTUP_POLL_DELAY);
-    }
+    };
 
     drop(pending);
     notify_ready()?;
@@ -426,7 +426,7 @@ pub fn serve(machine: &Machine) -> Result<()> {
                     eprintln!("Mac locked");
                     break;
                 }
-                if !st.display_ready_for(target_size) {
+                if !st.unlock_display_active(unlock_display_id, target_size) {
                     eprintln!("Virtual display no longer active");
                     break;
                 }
