@@ -1,0 +1,31 @@
+# Frostlight
+
+Open a Mac app from your Linux desktop. Its window runs on the Mac and appears alongside your Wayland windows with its own icon, audio, clipboard, and input—or stream the whole desktop over SSH-bootstrapped QUIC.
+
+## Prompt for your coding agent
+
+Read https://frostlight.bgub.dev/llms.txt and https://frostlight.bgub.dev/guides/install.md, then clone https://github.com/bgub/frostlight and install Frostlight on my Mac and Linux machine. Pause and ask me whenever I need to approve macOS Screen Recording, Accessibility, Remote Login, or Screen Sharing, or verify the SSH host key fingerprint. Finish by running frostlight doctor and helping me optionally configure remote unlock.
+
+## What makes Frostlight different
+
+- **Native per-window Wayland mirrors.** Launch Mac apps directly from the GPUI palette (`frostlight launcher`) or pin them into your Linux app menu with `Ctrl+P`. Each window gets its own Wayland surface, icon, and process-scoped Opus audio.
+- **SSH-bootstrapped QUIC streaming.** OpenSSH handles authentication and trust; once bootstrapped, H.264 video, 48 kHz Opus audio, and input flow over QUIC (with automatic fallback to SSH if UDP is unavailable).
+- **Unconstrained HiDPI resizing via `frostlight Stage`.** Individual app mirrors automatically stage windows on a secondary `3840×2560` (2× HiDPI) virtual display so Mac windows resize freely to match your Linux tiles even on a headless or 1080p Mac.
+- **Clean-room remote unlock and TCC clicks.** Enable Apple Screen Sharing and `frostlight unlock` wakes, sizes a HiDPI virtual display to your Linux monitor, unlocks the Mac over SRP-6a + encrypted RFB, and routes Desktop clicks through that channel so you can even approve macOS TCC and Gatekeeper dialogs from Linux.
+
+## Quick start
+
+1. Read the [Install guide](../docs/install.md) (or paste the agent prompt above).
+2. Understand how [sessions, virtual displays, and the Screen Sharing control channel](../docs/sessions.md) work under the hood.
+3. Review the [Security model](../SECURITY.md) and [Linux compatibility notes](../docs/compatibility.md).
+
+## Everyday commands
+
+| Action | Command |
+| --- | --- |
+| Open the GPUI app & window palette | `frostlight launcher` |
+| Stream the full Mac desktop | `frostlight desktop` |
+| Pick a single open Mac window | `frostlight pick` |
+| Verify SSH, codecs, and Mac permissions | `frostlight doctor studio` |
+| Unlock a locked Mac on demand | `frostlight unlock --machine studio ensure` |
+| Lock the Mac and tear down its virtual display | `frostlight unlock --machine studio stop` |

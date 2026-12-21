@@ -28,7 +28,9 @@ must never trigger another app launch.
 Each mirror has a worker, encoder and input state. They share the Mac login,
 pointer, focus and clipboard. [FROST2](docs/transport.md) carries media and
 [paced transfers](docs/pacing.md) over QUIC or OpenSSH. The host blocks input
-and resizing on view-only streams.
+and resizing on view-only streams. See [Sessions, displays, and remote unlock](docs/sessions.md)
+for how `frostlight Stage` and the optional Apple Screen Sharing control
+channel work.
 
 [ScreenCaptureKit and VideoToolbox](crates/frostlight-mac/mac/Video.m) produce H.264 video.
 [Rate control](docs/adaptive.md) uses frame size, queueing and decode

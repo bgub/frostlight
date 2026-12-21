@@ -138,6 +138,7 @@ lock the Mac again.
 
 ## Learn more
 
+- [Sessions, virtual displays & remote unlock](docs/sessions.md)
 - [Tray](docs/tray.md) and [technical overview](ARCHITECTURE.md)
 - [Contributing and tests](CONTRIBUTING.md) and [alpha source export](docs/source.md)
 

@@ -1,0 +1,30 @@
+{
+  "name": "frostlight-docs",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "serve": "vite preview",
+    "check:docs": "node check-docs.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@bgub/fig": "^2.3.1",
+    "@bgub/fig-dom": "^2.3.1",
+    "@bgub/fig-server": "^2.3.1",
+    "@bgub/fig-tanstack-router": "^2.1.4",
+    "@bgub/fig-tanstack-start": "^2.1.4",
+    "@tanstack/history": "1.162.5",
+    "@tanstack/router-core": "1.171.37",
+    "@tanstack/store": "0.11.2"
+  },
+  "devDependencies": {
+    "@types/node": "^24.13.3",
+    "github-slugger": "^2.0.0",
+    "highlight.js": "^11.11.1",
+    "markdown-it": "^14.1.0",
+    "typescript": "^5.9.3",
+    "vite": "8.2.4"
+  }
+}
