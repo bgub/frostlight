@@ -8,6 +8,164 @@ use super::{
 use crate::protocol::{COMMAND, CONTROL, Command};
 use anyhow::Result;
 use sdl3_sys::everything::*;
+use std::{
+    io::Write,
+    os::unix::net::UnixStream,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+const UNLOCK_POINTER_RETRY: Duration = Duration::from_secs(1);
+const UNLOCK_POINTER_WRITE_TIMEOUT: Duration = Duration::from_millis(50);
+
+fn rfb_button_bit(button: u8) -> u8 {
+    match button {
+        1 => 1,
+        2 => 2,
+        3 => 4,
+        _ => 0,
+    }
+}
+
+struct UnlockPointer {
+    path: PathBuf,
+    stream: Option<UnixStream>,
+    retry_after: Option<Instant>,
+    mask: u8,
+    last: (u16, u16),
+}
+
+impl UnlockPointer {
+    fn new(options: &Options, allowed: bool) -> Option<Self> {
+        if !allowed
+            || !options.uses_main_display()
+            || options.machine.id.is_empty()
+            || std::env::var("FROSTLIGHT_UNLOCK_INPUT").as_deref() == Ok("0")
+        {
+            return None;
+        }
+        let path = crate::connection::client::directory()
+            .ok()?
+            .join(format!("unlock-{}.sock", options.machine.id));
+        Some(Self::with_path(path))
+    }
+
+    fn with_path(path: PathBuf) -> Self {
+        Self {
+            path,
+            stream: None,
+            retry_after: None,
+            mask: 0,
+            last: (0, 0),
+        }
+    }
+
+    fn connect(&mut self) -> Option<&mut UnixStream> {
+        if self.stream.is_some() {
+            return self.stream.as_mut();
+        }
+        if self
+            .retry_after
+            .is_some_and(|until| Instant::now() < until)
+        {
+            return None;
+        }
+        let connected = crate::connection::client::socket_file(&self.path)
+            .ok()
+            .and_then(|_| UnixStream::connect(&self.path).ok())
+            .and_then(|stream| {
+                crate::connection::client::check_peer(&stream).ok()?;
+                stream
+                    .set_write_timeout(Some(UNLOCK_POINTER_WRITE_TIMEOUT))
+                    .ok()?;
+                Some(stream)
+            });
+        if let Some(stream) = connected {
+            self.retry_after = None;
+            self.stream = Some(stream);
+            self.stream.as_mut()
+        } else {
+            self.retry_after = Some(Instant::now() + UNLOCK_POINTER_RETRY);
+            None
+        }
+    }
+
+    fn send(&mut self, mask: u8, x: u16, y: u16) -> bool {
+        let had_stream = self.stream.is_some();
+        let line = format!("P {mask} {x} {y}\n");
+        for attempt in 0..2 {
+            let Some(stream) = self.connect() else {
+                return false;
+            };
+            if stream.write_all(line.as_bytes()).is_ok() {
+                return true;
+            }
+            self.stream = None;
+            if attempt == 0 && had_stream && self.mask == 0 {
+                // Retry once in case the unlock service restarted its socket.
+                self.retry_after = None;
+                continue;
+            }
+            self.mask = 0;
+            self.retry_after = Some(Instant::now() + UNLOCK_POINTER_RETRY);
+            return false;
+        }
+        false
+    }
+
+    fn button(&mut self, button: u8, down: bool, nx: i32, ny: i32) -> bool {
+        let bit = rfb_button_bit(button);
+        if bit == 0 {
+            return false;
+        }
+        let (x, y) = (nx.clamp(0, 65_535) as u16, ny.clamp(0, 65_535) as u16);
+        if down {
+            if self.mask == 0 && !self.send(0, x, y) {
+                return false;
+            }
+            let next = self.mask | bit;
+            if self.send(next, x, y) {
+                self.mask = next;
+                self.last = (x, y);
+                true
+            } else {
+                false
+            }
+        } else {
+            if self.mask & bit == 0 {
+                return false;
+            }
+            let next = self.mask & !bit;
+            self.mask = next;
+            self.last = (x, y);
+            let _ = self.send(next, x, y);
+            true
+        }
+    }
+
+    fn drag(&mut self, nx: i32, ny: i32) -> bool {
+        if self.mask == 0 {
+            return false;
+        }
+        let (x, y) = (nx.clamp(0, 65_535) as u16, ny.clamp(0, 65_535) as u16);
+        self.last = (x, y);
+        self.send(self.mask, x, y)
+    }
+
+    fn release_all(&mut self) {
+        if self.mask != 0 {
+            let (x, y) = self.last;
+            self.mask = 0;
+            let _ = self.send(0, x, y);
+        }
+    }
+}
+
+impl Drop for UnlockPointer {
+    fn drop(&mut self) {
+        self.release_all();
+    }
+}
 
 // The Mac accepts whole pixels, but a high-resolution wheel or touchpad can
 // send a long sequence of events smaller than one pixel each.
@@ -50,6 +208,7 @@ pub struct Controls {
     omarchy: bool,
     capture: bool,
     grab: Option<bool>,
+    unlock_pointer: Option<UnlockPointer>,
 }
 #[derive(Default)]
 pub struct Change {
@@ -171,6 +330,7 @@ impl Controls {
             capture: options.target.window().is_some()
                 && options.machine.settings.capture_shortcuts,
             grab: None,
+            unlock_pointer: UnlockPointer::new(options, allowed),
         }
     }
     pub fn set_blocked(&mut self, kind: Option<BlockedKind>) -> bool {
@@ -299,6 +459,22 @@ impl Controls {
         }
         Ok(())
     }
+    fn unlock_button(&mut self, button: u8, down: bool, nx: i32, ny: i32) -> bool {
+        if !self.allowed {
+            return false;
+        }
+        self.unlock_pointer
+            .as_mut()
+            .is_some_and(|p| p.button(button, down, nx, ny))
+    }
+    fn unlock_drag(&mut self, nx: i32, ny: i32) -> bool {
+        if !self.allowed {
+            return false;
+        }
+        self.unlock_pointer
+            .as_mut()
+            .is_some_and(|p| p.drag(nx, ny))
+    }
     fn on_motion(&mut self, d: &Display, tx: &Sender, m: SDL_MouseMotionEvent) -> Result<()> {
         let size = d.window_size();
         let (x, y) = (m.x as f64, m.y as f64);
@@ -317,10 +493,17 @@ impl Controls {
         } else {
             false
         };
+        let mapped = d.pointer(m.x, m.y, drag);
+        if let Some((nx, ny)) = mapped {
+            let sent_unlock = drag && self.unlock_drag(nx, ny);
+            if !sent_unlock && self.allowed {
+                tx.send(Command::Move(nx, ny, mods(unsafe { SDL_GetModState() })))?;
+            }
+        }
         self.local_cursor = self.bar.hover.is_some()
             || over_banner
             || (!drag && self.keyboard.hover.is_some())
-            || !self.pointer(d, tx, m.x, m.y, drag)?;
+            || mapped.is_none();
         Ok(())
     }
     fn on_button(
@@ -370,19 +553,22 @@ impl Controls {
                     change.action = action;
                 }
             }
-        } else if self.pointer(d, tx, b.x, b.y, !b.down)? && (1..=3).contains(&b.button) {
+        } else if let Some((nx, ny)) = d.pointer(b.x, b.y, !b.down)
+            && (1..=3).contains(&b.button)
+        {
             if b.button == 1 {
                 self.dragging = b.down;
             }
-            self.send(
-                tx,
-                Command::Button(
+            if !self.unlock_button(b.button, b.down, nx, ny) && self.allowed {
+                let m = mods(unsafe { SDL_GetModState() });
+                tx.send(Command::Move(nx, ny, m))?;
+                tx.send(Command::Button(
                     [0, 0, 2, 1][b.button as usize],
                     b.down,
                     b.clicks as i32,
-                    mods(unsafe { SDL_GetModState() }),
-                ),
-            )?;
+                    m,
+                ))?;
+            }
         }
         Ok(())
     }
@@ -430,6 +616,9 @@ impl Controls {
                 self.held_modifiers = SDL_KMOD_NONE;
                 self.dragging = false;
                 self.local_buttons = 0;
+                if let Some(p) = &mut self.unlock_pointer {
+                    p.release_all();
+                }
                 self.keyboard.reset();
                 self.clear_hover();
                 change.repaint = true;
@@ -853,6 +1042,48 @@ mod tests {
         assert!(stream.take().error.is_some());
         drop(stream);
         assert_eq!(unsafe { SDL_WasInit(SDL_INIT_AUDIO) }.0, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn unlock_pointer_forwards_clicks_drags_and_releases_on_focus_loss() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "frostlight-unlock-ptr-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let sock = dir.join("unlock.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock)?;
+
+        let mut ptr = UnlockPointer::with_path(sock.clone());
+        // Hover (no button held) does not use the unlock channel.
+        assert!(!ptr.drag(100, 200));
+        // Releasing an unpressed button falls back to QUIC.
+        assert!(!ptr.button(1, false, 100, 200));
+
+        assert!(ptr.button(1, true, 1000, 2000));
+        let (peer, _) = listener.accept()?;
+        peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let mut lines = BufReader::new(peer).lines();
+        assert_eq!(lines.next().unwrap()?, "P 0 1000 2000");
+        assert_eq!(lines.next().unwrap()?, "P 1 1000 2000");
+
+        assert!(ptr.drag(1500, 2500));
+        assert_eq!(lines.next().unwrap()?, "P 1 1500 2500");
+
+        assert!(ptr.button(1, false, 1500, 2500));
+        assert_eq!(lines.next().unwrap()?, "P 0 1500 2500");
+
+        // Right-click uses RFB button mask 4; release_all clears held buttons.
+        assert!(ptr.button(3, true, 3000, 4000));
+        assert_eq!(lines.next().unwrap()?, "P 0 3000 4000");
+        assert_eq!(lines.next().unwrap()?, "P 4 3000 4000");
+        ptr.release_all();
+        assert_eq!(lines.next().unwrap()?, "P 0 3000 4000");
+
+        drop(ptr);
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 }

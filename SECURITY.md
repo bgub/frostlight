@@ -30,19 +30,24 @@ much more access than the window on screen suggests.
   remote shell are still trusted. Never expose the bridge or its binary
   protocol through an unauthenticated listener. The peer supplies media,
   clipboard data, icons and other input to local parsers and native codecs.
-- **Local processes.** The Linux manager and Mac query and stream bridges use
-  Unix sockets with private directories and same-user peer checks. The Linux
+- **Local processes.** The Linux manager, Mac query and stream bridges, and
+  optional remote-unlock pointer relay (`$XDG_RUNTIME_DIR/frostlight/unlock-<id>.sock`)
+  use Unix sockets with private directories and same-user peer checks. The Linux
   manager can keep an authenticated SSH connection open and lend it to
-  viewers. Treat its control sockets like the active SSH login. The tray
-  uses the session D-Bus. These checks do not distinguish trusted programs
-  from other programs running under the same account. Keep user directories,
-  the runtime directory, service definitions and installed helpers private
-  and writable only by trusted users.
+  viewers. Treat its control sockets and any active unlock socket like the
+  active SSH login. The tray uses the session D-Bus. These checks do not
+  distinguish trusted programs from other programs running under the same
+  account. Keep user directories, the runtime directory, service definitions
+  and installed helpers private and writable only by trusted users.
 - **Input.** Desktop control acts on the shared desktop. Window targeting
   checks process and window identity, geometry and focus where applicable.
   Focus can change between checking and delivering input. Menus, dialogs,
-  keyboard shortcuts and drag operations can affect other windows.
-  Avoid concurrent local input. Use `--view-only` to suppress remote input
+  keyboard shortcuts and drag operations can affect other windows. When
+  `frostlight-unlock` is running, main-display desktop clicks and drags are
+  delivered over Apple Screen Sharing's encrypted control channel, which can
+  also interact with macOS TCC and Gatekeeper dialogs (set
+  `FROSTLIGHT_UNLOCK_INPUT=0` to keep clicks on `CGEventPost` only). Avoid
+  concurrent local input. Use `--view-only` to suppress remote input
   and transfers. Opening an app or creating a virtual display can still
   change the desktop. An SSH user can request a different session.
 - **Clipboard and files.** Transfers are enabled by default for interactive

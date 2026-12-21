@@ -9,8 +9,8 @@ Linux desktop that can reach it over SSH. Both computers share the Mac's
 real session. Someone at the Mac can see your work, change focus or move the
 pointer. Copy and paste can replace either clipboard.
 
-[Install and uninstall](docs/install.md) · [Compatibility](docs/compatibility.md) ·
-[Security](SECURITY.md)
+[Docs](https://frostlight.bgub.dev) · [Install and uninstall](docs/install.md) ·
+[Compatibility](docs/compatibility.md) · [Security](SECURITY.md)
 
 ## Install with an agent
 
@@ -111,9 +111,19 @@ controls transfers. Use `--no-clipboard` for a single session. File drops
 paste into the active Mac target. Save received files before temporary
 storage is reclaimed. See [Linux controls and file handling](crates/frostlight-launcher/LINUX.md).
 
-Mirrors can reconnect after a network interruption. Closing the viewer doesn't
-lock the Mac. Unlock the Mac locally, or use `frostlight unlock` (configured as
-an `unlock_command` hook in `machines.json`) to unlock over Apple Screen Sharing.
+Mirrors stream over SSH-bootstrapped QUIC by default (falling back to SSH if
+UDP is blocked, or force SSH with `FROSTLIGHT_TRANSPORT=ssh`) and reconnect
+after network interruptions. Closing the viewer doesn't lock the Mac.
+
+### Remote unlock (optional)
+
+To unlock a locked Mac remotely on demand—and click macOS TCC / Gatekeeper
+dialogs from Linux desktop mode—enable **Screen Sharing** in macOS **System
+Settings → General → Sharing** (for your account only), install GTK 3 +
+PyGObject on Linux, and configure `unlock_command` for your machine in
+`~/.config/frostlight/machines.json` (see [Remote unlock setup](docs/install.md#remote-unlock-optional)).
+Use `frostlight unlock status` to check state and `frostlight unlock stop` to
+lock the Mac again.
 
 ## If something goes wrong
 

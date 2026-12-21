@@ -81,6 +81,9 @@ impl Options {
     pub(super) fn quic(&self) -> bool {
         std::env::var("FROSTLIGHT_TRANSPORT").as_deref() != Ok("ssh")
     }
+    pub(super) fn uses_main_display(&self) -> bool {
+        matches!(self.target, Target::Desktop) && !self.virtual_display && !self.bench
+    }
     pub(super) fn launcher_args(&self, bundle: &str) -> Vec<String> {
         LaunchIntent {
             target: LaunchTarget::Choose(bundle),

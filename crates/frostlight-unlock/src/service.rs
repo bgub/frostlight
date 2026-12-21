@@ -1,16 +1,19 @@
 use crate::{auth, channel, password, probe, tunnel::Tunnel};
 use anyhow::{Context, Result, bail, ensure};
+use frostlight_session::connection::client;
 use frostlight_session::settings::{Machine, cache};
 use serde::Deserialize;
 use std::env;
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::os::unix::net::UnixDatagram;
-use std::path::PathBuf;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(25);
@@ -18,9 +21,327 @@ const STARTUP_POLL_DELAY: Duration = Duration::from_millis(40);
 const MONITOR_INTERVAL: Duration = Duration::from_secs(5);
 const STOP_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 const STOP_LOCK_POLL: Duration = Duration::from_millis(250);
+const MAX_POINTER_CLIENTS: usize = 8;
+const MAX_POINTER_LINE: usize = 128;
 
 pub fn unit_name(machine: &Machine) -> String {
     format!("frostlight-unlock-{}.service", machine.id)
+}
+
+pub fn input_socket_path(machine: &Machine) -> Result<PathBuf> {
+    ensure!(!machine.id.is_empty(), "Missing machine ID");
+    Ok(client::directory()?.join(format!("unlock-{}.sock", machine.id)))
+}
+
+fn pointer_size(target_size: (u32, u32)) -> (u32, u32) {
+    if env::var("FROSTLIGHT_UNLOCK_POINTER_SCALE").as_deref() == Ok("2") {
+        ((target_size.0 / 2).max(1), (target_size.1 / 2).max(1))
+    } else {
+        target_size
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PointerCommand {
+    Pointer { mask: u8, x: u16, y: u16 },
+    Click { mask: u8, x: u16, y: u16 },
+}
+
+impl PointerCommand {
+    fn parse(line: &str, size: (u32, u32)) -> Result<Self> {
+        let mut parts = line.split_whitespace();
+        let op = parts.next().context("empty pointer command")?;
+        let mask: u8 = parts.next().context("missing button mask")?.parse()?;
+        let x: u16 = parts.next().context("missing x coordinate")?.parse()?;
+        let y: u16 = parts.next().context("missing y coordinate")?.parse()?;
+        ensure!(parts.next().is_none(), "unexpected trailing arguments");
+        ensure!(mask <= 7, "invalid button mask {mask}");
+        let clamp = |v: u16, dim: u32| v.min(dim.saturating_sub(1).min(u32::from(u16::MAX)) as u16);
+        match op {
+            "P" => {
+                let (px, py) = channel::normalized_to_pointer(x, y, size);
+                Ok(Self::Pointer { mask, x: px, y: py })
+            }
+            "C" => {
+                ensure!(mask != 0, "click requires non-zero button mask");
+                let (px, py) = channel::normalized_to_pointer(x, y, size);
+                Ok(Self::Click { mask, x: px, y: py })
+            }
+            "X" => Ok(Self::Pointer {
+                mask,
+                x: clamp(x, size.0),
+                y: clamp(y, size.1),
+            }),
+            "XC" => {
+                ensure!(mask != 0, "click requires non-zero button mask");
+                Ok(Self::Click {
+                    mask,
+                    x: clamp(x, size.0),
+                    y: clamp(y, size.1),
+                })
+            }
+            _ => bail!("unknown pointer command {op}"),
+        }
+    }
+
+    fn wants_reply(&self) -> bool {
+        matches!(self, Self::Click { .. })
+    }
+}
+
+struct PointerClient {
+    stream: UnixStream,
+    buf: Vec<u8>,
+}
+
+fn bind_pointer_listener(path: PathBuf) -> Result<(PathBuf, UnixListener)> {
+    if let Some(parent) = path.parent() {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)
+            .with_context(|| format!("creating socket directory {}", parent.display()))?;
+        client::private_dir(parent)?;
+    }
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("removing stale {}", path.display())),
+    }
+    let listener = UnixListener::bind(&path)
+        .with_context(|| format!("binding unlock pointer socket {}", path.display()))?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+        .with_context(|| format!("setting permissions on {}", path.display()))?;
+    listener
+        .set_nonblocking(true)
+        .context("setting unlock pointer socket nonblocking")?;
+    Ok((path, listener))
+}
+
+struct PointerServer {
+    path: PathBuf,
+    stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl PointerServer {
+    fn spawn<W: Write + Send + 'static>(
+        path: PathBuf,
+        listener: UnixListener,
+        mut tx: channel::Tx,
+        mut writer: W,
+        coord_size: (u32, u32),
+        reader_alive: Arc<AtomicBool>,
+    ) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        let worker = thread::spawn(move || {
+            let mut clients: Vec<PointerClient> = Vec::new();
+            let mut fds: Vec<libc::pollfd> = Vec::new();
+            let mut tmp = [0u8; 256];
+
+            while !stop_flag.load(Ordering::SeqCst) && reader_alive.load(Ordering::SeqCst) {
+                fds.clear();
+                fds.push(libc::pollfd {
+                    fd: listener.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
+                for c in &clients {
+                    fds.push(libc::pollfd {
+                        fd: c.stream.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    });
+                }
+
+                // SAFETY: fds points to a valid slice of pollfd structs for the call duration.
+                let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 200) };
+                if ready <= 0 {
+                    continue;
+                }
+
+                let mut accepted = Vec::new();
+                if fds[0].revents & libc::POLLIN != 0 {
+                    while let Ok((stream, _)) = listener.accept() {
+                        if client::check_peer(&stream).is_err()
+                            || stream.set_nonblocking(true).is_err()
+                        {
+                            continue;
+                        }
+                        accepted.push(PointerClient {
+                            stream,
+                            buf: Vec::new(),
+                        });
+                    }
+                }
+
+                let mut channel_dead = false;
+                let mut idx = 0;
+                let mut fd_idx = 1;
+                while idx < clients.len() {
+                    let revents = fds.get(fd_idx).map_or(0, |p| p.revents);
+                    fd_idx += 1;
+                    if revents == 0 {
+                        idx += 1;
+                        continue;
+                    }
+                    if revents & (libc::POLLERR | libc::POLLNVAL) != 0 {
+                        clients.remove(idx);
+                        continue;
+                    }
+                    let mut keep = true;
+                    loop {
+                        match clients[idx].stream.read(&mut tmp) {
+                            Ok(0) => {
+                                keep = false;
+                                break;
+                            }
+                            Ok(n) => {
+                                clients[idx].buf.extend_from_slice(&tmp[..n]);
+                                while let Some(nl) =
+                                    clients[idx].buf.iter().position(|&b| b == b'\n')
+                                {
+                                    let raw: Vec<u8> = clients[idx].buf.drain(..=nl).collect();
+                                    if raw.len() > MAX_POINTER_LINE {
+                                        keep = false;
+                                        break;
+                                    }
+                                    let line = match std::str::from_utf8(&raw) {
+                                        Ok(s) => s.trim(),
+                                        Err(_) => {
+                                            keep = false;
+                                            break;
+                                        }
+                                    };
+                                    if line.is_empty() {
+                                        continue;
+                                    }
+                                    match PointerCommand::parse(line, coord_size) {
+                                        Ok(cmd) => {
+                                            let wants_reply = cmd.wants_reply();
+                                            let res = match cmd {
+                                                PointerCommand::Pointer { mask, x, y } => {
+                                                    tx.pointer(&mut writer, mask, x, y)
+                                                }
+                                                PointerCommand::Click { mask, x, y } => {
+                                                    tx.click(&mut writer, mask, x, y)
+                                                }
+                                            };
+                                            match res {
+                                                Ok(()) => {
+                                                    if wants_reply {
+                                                        let _ =
+                                                            clients[idx].stream.write_all(b"OK\n");
+                                                    }
+                                                }
+                                                Err(e) => {
+                                                    if wants_reply {
+                                                        let _ = writeln!(
+                                                            clients[idx].stream,
+                                                            "ERR {e}"
+                                                        );
+                                                    }
+                                                    reader_alive.store(false, Ordering::SeqCst);
+                                                    channel_dead = true;
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        Err(e) => {
+                                            let _ = writeln!(clients[idx].stream, "ERR {e}");
+                                        }
+                                    }
+                                }
+                                if channel_dead
+                                    || !keep
+                                    || clients[idx].buf.len() > MAX_POINTER_LINE
+                                {
+                                    keep = false;
+                                    break;
+                                }
+                            }
+                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                            Err(_) => {
+                                keep = false;
+                                break;
+                            }
+                        }
+                    }
+                    if channel_dead {
+                        break;
+                    }
+                    if keep {
+                        idx += 1;
+                    } else {
+                        clients.remove(idx);
+                    }
+                }
+                if channel_dead {
+                    break;
+                }
+                for client in accepted {
+                    if clients.len() >= MAX_POINTER_CLIENTS {
+                        clients.remove(0);
+                    }
+                    clients.push(client);
+                }
+            }
+        });
+        Self {
+            path,
+            stop,
+            worker: Some(worker),
+        }
+    }
+}
+
+impl Drop for PointerServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+#[allow(dead_code)]
+enum ChannelGuard<W> {
+    Server(PointerServer),
+    Idle(W),
+}
+
+pub fn click(machine: &Machine, x: u16, y: u16, button_mask: u8) -> Result<()> {
+    ensure!(
+        (1..=7).contains(&button_mask),
+        "invalid button mask {button_mask}"
+    );
+    let path = input_socket_path(machine)?;
+    send_click_to_socket(&path, x, y, button_mask)
+}
+
+fn send_click_to_socket(path: &Path, x: u16, y: u16, button_mask: u8) -> Result<()> {
+    client::socket_file(path)
+        .with_context(|| format!("Unlock input socket unavailable ({})", path.display()))?;
+    let mut stream = UnixStream::connect(path)
+        .with_context(|| format!("connecting to unlock input socket {}", path.display()))?;
+    client::check_peer(&stream)?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    writeln!(stream, "XC {button_mask} {x} {y}")?;
+    stream.flush()?;
+    let mut line = String::new();
+    let n = BufReader::new(&stream).read_line(&mut line)?;
+    ensure!(n > 0, "Unlock service closed input socket");
+    let reply = line.trim();
+    if reply == "OK" {
+        return Ok(());
+    }
+    if let Some(err) = reply.strip_prefix("ERR ") {
+        bail!("{err}");
+    }
+    bail!("Unexpected reply from unlock service: {reply}")
 }
 
 fn lock_path(machine: &Machine) -> PathBuf {
@@ -216,6 +537,7 @@ pub fn ensure_unlocked(machine: &Machine) -> Result<()> {
         "HYPRLAND_INSTANCE_SIGNATURE",
         "XDG_CURRENT_DESKTOP",
         "FROSTLIGHT_UNLOCK_SIZE",
+        "FROSTLIGHT_UNLOCK_POINTER_SCALE",
     ] {
         if let Ok(val) = env::var(var)
             && !val.is_empty()
@@ -406,6 +728,20 @@ pub fn serve(machine: &Machine) -> Result<()> {
     };
 
     drop(pending);
+    let _pointer = match input_socket_path(machine).and_then(bind_pointer_listener) {
+        Ok((path, listener)) => ChannelGuard::Server(PointerServer::spawn(
+            path,
+            listener,
+            tx,
+            writer,
+            pointer_size(target_size),
+            Arc::clone(&reader_alive),
+        )),
+        Err(e) => {
+            eprintln!("Unlock pointer socket disabled: {e:#}");
+            ChannelGuard::Idle(writer)
+        }
+    };
     notify_ready()?;
 
     let mut query_errors = 0u32;
@@ -444,4 +780,121 @@ pub fn serve(machine: &Machine) -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{TcpListener, TcpStream};
+
+    #[test]
+    fn pointer_command_parsing() -> Result<()> {
+        let size = (2880, 1864);
+        assert_eq!(
+            PointerCommand::parse("P 1 32768 32768", size)?,
+            PointerCommand::Pointer {
+                mask: 1,
+                x: 1440,
+                y: 932,
+            }
+        );
+        assert_eq!(
+            PointerCommand::parse("C 4 65535 0", size)?,
+            PointerCommand::Click {
+                mask: 4,
+                x: 2879,
+                y: 0,
+            }
+        );
+        assert_eq!(
+            PointerCommand::parse("XC 1 5000 5000", size)?,
+            PointerCommand::Click {
+                mask: 1,
+                x: 2879,
+                y: 1863,
+            }
+        );
+        assert_eq!(
+            PointerCommand::parse("X 0 123 456", size)?,
+            PointerCommand::Pointer {
+                mask: 0,
+                x: 123,
+                y: 456,
+            }
+        );
+        for bad in [
+            "",
+            "P 8 0 0",
+            "C 0 100 100",
+            "XC 0 10 10",
+            "P 1 10",
+            "P 1 10 20 30",
+            "Z 1 10 20",
+        ] {
+            assert!(PointerCommand::parse(bad, size).is_err(), "{bad}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pointer_server_forwards_encrypted_events_and_clicks() -> Result<()> {
+        let key = [0x31u8; 16];
+        let iv = [0x42u8; 16];
+        let tx = channel::Tx::new(&key, &iv);
+        let mut rx = channel::Rx::new(&key, &iv);
+
+        let tcp = TcpListener::bind("127.0.0.1:0")?;
+        let addr = tcp.local_addr()?;
+        let writer = TcpStream::connect(addr)?;
+        let (mut rfb_peer, _) = tcp.accept()?;
+        rfb_peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+
+        let dir = env::temp_dir().join(format!("frostlight-unlock-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+        let sock_path = dir.join("unlock.sock");
+        let (path, listener) = bind_pointer_listener(sock_path)?;
+        let reader_alive = Arc::new(AtomicBool::new(true));
+        let server = PointerServer::spawn(
+            path.clone(),
+            listener,
+            tx,
+            writer,
+            (2880, 1864),
+            Arc::clone(&reader_alive),
+        );
+
+        // Persistent viewer connection stays open while a one-shot CLI click also runs.
+        let mut viewer = UnixStream::connect(&path)?;
+        viewer.write_all(b"P 0 0 0\nP 1 32768 32768\n")?;
+        viewer.flush()?;
+        assert_eq!(
+            rx.receive(&mut rfb_peer)?,
+            channel::pointer_event(0, 0, 0)
+        );
+        assert_eq!(
+            rx.receive(&mut rfb_peer)?,
+            channel::pointer_event(1, 1440, 932)
+        );
+
+        send_click_to_socket(&path, 500, 400, 1)?;
+        assert_eq!(
+            rx.receive(&mut rfb_peer)?,
+            channel::pointer_event(0, 500, 400)
+        );
+        assert_eq!(
+            rx.receive(&mut rfb_peer)?,
+            channel::pointer_event(1, 500, 400)
+        );
+        assert_eq!(
+            rx.receive(&mut rfb_peer)?,
+            channel::pointer_event(0, 500, 400)
+        );
+
+        drop(viewer);
+        drop(server);
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }

@@ -14,6 +14,7 @@ pub const KEY_RETURN: u32 = 0xff0d;
 pub const DEFAULT_DISPLAY_SIZE: (u32, u32) = (3840, 2560);
 const SHIFT_SYMBOLS: &[u8] = b"~!@#$%^&*()_+{}|:\"<>?";
 const SHIFT_PULSE_HOLD: Duration = Duration::from_millis(90);
+const CLICK_HOLD: Duration = Duration::from_millis(25);
 
 /// Clamps and aligns a requested display pixel size for Apple Screen Sharing's
 /// 2x HiDPI virtual display descriptor (multiples of 4 so both pixel and
@@ -81,8 +82,8 @@ impl Tx {
         self.seq = self.seq.checked_add(1).context("TX sequence overflow")?;
 
         for chunk in buf.as_chunks_mut::<16>().0 {
-            for i in 0..16 {
-                chunk[i] ^= self.iv[i];
+            for (b, iv) in chunk.iter_mut().zip(self.iv.iter()) {
+                *b ^= *iv;
             }
             self.cipher
                 .encrypt_block(GenericArray::from_mut_slice(chunk));
@@ -146,6 +147,32 @@ impl Tx {
         writer.flush()?;
         Ok(())
     }
+
+    /// Sends a single encrypted RFB PointerEvent (type 5).
+    pub fn pointer<W: Write>(
+        &mut self,
+        writer: &mut W,
+        button_mask: u8,
+        x: u16,
+        y: u16,
+    ) -> Result<()> {
+        self.send(writer, &pointer_event(button_mask, x, y))
+    }
+
+    /// Moves the pointer to `(x, y)` and performs a press/release click.
+    pub fn click<W: Write>(
+        &mut self,
+        writer: &mut W,
+        button_mask: u8,
+        x: u16,
+        y: u16,
+    ) -> Result<()> {
+        self.pointer(writer, 0, x, y)?;
+        self.pointer(writer, button_mask, x, y)?;
+        thread::sleep(CLICK_HOLD);
+        self.pointer(writer, 0, x, y)?;
+        Ok(())
+    }
 }
 
 impl Rx {
@@ -173,8 +200,8 @@ impl Rx {
             let next_iv = *chunk;
             self.cipher
                 .decrypt_block(GenericArray::from_mut_slice(chunk));
-            for i in 0..16 {
-                chunk[i] ^= self.iv[i];
+            for (b, iv) in chunk.iter_mut().zip(self.iv.iter()) {
+                *b ^= *iv;
             }
             *self.iv = next_iv;
         }
@@ -206,6 +233,22 @@ impl Rx {
 pub fn key_event(sym: u32, down: bool) -> [u8; 8] {
     let [b0, b1, b2, b3] = sym.to_be_bytes();
     [4, u8::from(down), 0, 0, b0, b1, b2, b3]
+}
+
+pub fn pointer_event(button_mask: u8, x: u16, y: u16) -> [u8; 6] {
+    let [x0, x1] = x.to_be_bytes();
+    let [y0, y1] = y.to_be_bytes();
+    [5, button_mask, x0, x1, y0, y1]
+}
+
+/// Maps Frostlight's normalized `0..=65535` desktop coordinates onto an RFB
+/// framebuffer size `(width, height)`.
+pub fn normalized_to_pointer(norm_x: u16, norm_y: u16, size: (u32, u32)) -> (u16, u16) {
+    let scale = |v: u16, dim: u32| -> u16 {
+        let max = dim.saturating_sub(1).min(u32::from(u16::MAX)) as u64;
+        ((u64::from(v) * max + 32_767) / 65_535) as u16
+    };
+    (scale(norm_x, size.0), scale(norm_y, size.1))
 }
 
 /// Builds the 78-byte Apple client info + feature flags + extension message.
@@ -548,6 +591,35 @@ mod tests {
         assert!(tx.encode_unlock(b"").is_err());
         assert!(tx.encode_unlock(&[b'x'; 257]).is_err());
         assert!(tx.encode_unlock(b"bad\tpass").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn pointer_event_and_normalized_mapping() -> Result<()> {
+        assert_eq!(pointer_event(1, 0x0123, 0x0456), [5, 1, 0x01, 0x23, 0x04, 0x56]);
+        assert_eq!(normalized_to_pointer(0, 0, (2880, 1864)), (0, 0));
+        assert_eq!(
+            normalized_to_pointer(65_535, 65_535, (2880, 1864)),
+            (2879, 1863)
+        );
+        assert_eq!(
+            normalized_to_pointer(32_768, 32_768, (2880, 1864)),
+            (1440, 932)
+        );
+
+        let key = [0x24u8; 16];
+        let iv = [0x68u8; 16];
+        let mut tx = Tx::new(&key, &iv);
+        let mut rx = Rx::new(&key, &iv);
+        let mut wire = Vec::new();
+        tx.pointer(&mut wire, 0, 100, 200)?;
+        tx.pointer(&mut wire, 1, 100, 200)?;
+        tx.pointer(&mut wire, 0, 100, 200)?;
+
+        let mut cur = Cursor::new(&wire);
+        assert_eq!(rx.receive(&mut cur)?, pointer_event(0, 100, 200));
+        assert_eq!(rx.receive(&mut cur)?, pointer_event(1, 100, 200));
+        assert_eq!(rx.receive(&mut cur)?, pointer_event(0, 100, 200));
         Ok(())
     }
 

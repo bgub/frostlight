@@ -213,6 +213,43 @@ FROSTLIGHT_LAUNCHER=sdl frostlight --machine studio launcher
 
 **Ctrl+Shift+Esc** disconnects and leaves the Mac app open.
 
+## Remote unlock (optional)
+
+Frostlight includes a clean-room remote unlock helper (`frostlight unlock`)
+that authenticates to macOS's built-in **Screen Sharing** service over an SSH
+tunnel (`-W 127.0.0.1:5900`), creates a HiDPI virtual display sized to your
+Linux monitor, unlocks your Mac login session, and keeps the encrypted Screen
+Sharing control channel open while unlocked.
+
+Because macOS accepts pointer events from Apple Screen Sharing on system
+security prompts, Desktop mode automatically forwards clicks and drags through
+that channel (`$XDG_RUNTIME_DIR/frostlight/unlock-<machine-id>.sock`) whenever
+`frostlight unlock` is running—allowing you to approve or dismiss macOS TCC and
+Gatekeeper dialogs remotely.
+
+1. **On the Mac:** In **System Settings → General → Sharing**, enable
+   **Screen Sharing** for your account only.
+2. **On Linux:** Ensure `systemd --user` and Python GTK 3 bindings
+   (`python3-gi` + `gir1.2-gtk-3.0` on Debian/Ubuntu, `python3-gobject` + `gtk3`
+   on Fedora, `python-gobject` + `gtk3` on Arch) are installed for
+   `frostlight-password`.
+3. **Configure the unlock hook:** In `~/.config/frostlight/machines.json`, add
+   `unlock_command` under your machine's `settings` block (replacing `studio`
+   with your SSH alias or `id:<machine-id>`):
+
+```json
+"unlock_command": ["frostlight", "unlock", "--machine", "studio", "ensure"]
+```
+
+4. **Use it:**
+   - Opening a desktop or app stream while the Mac is locked prompts for your
+     Mac login password and unlocks automatically.
+   - Check status with `frostlight unlock --machine studio status`.
+   - Lock the Mac and tear down the virtual display with
+     `frostlight unlock --machine studio stop`.
+   - Override virtual display resolution with `FROSTLIGHT_UNLOCK_SIZE=WxH`, or
+     disable Screen Sharing click forwarding with `FROSTLIGHT_UNLOCK_INPUT=0`.
+
 ## Upgrade, roll back or uninstall
 
 Close viewers and the launcher first. If the connection manager is running,
