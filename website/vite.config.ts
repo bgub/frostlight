@@ -21,6 +21,6 @@ export default defineConfig({
   resolve: {
     dedupe: ["@bgub/fig", "@bgub/fig-dom", "@tanstack/router-core"],
   },
-  server: { host: "127.0.0.1", port },
-  preview: { host: "127.0.0.1", port },
+  server: { host: "127.0.0.1", port, allowedHosts: [".test"] },
+  preview: { host: "127.0.0.1", port, allowedHosts: [".test"] },
 });

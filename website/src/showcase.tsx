@@ -137,18 +137,81 @@ function ScenePreview({ active }: { active: string }) {
 }
 
 export function Showcase() {
-  const [active, setActive] = useState(SCREENSHOTS[0].id);
+  const hasVideo = Boolean(DEMO_VIDEO.youtubeId || DEMO_VIDEO.src);
+  const [active, setActive] = useState(hasVideo ? "video" : SCREENSHOTS[0].id);
+  const [playing, setPlaying] = useState(false);
   const current =
     SCREENSHOTS.find((item) => item.id === active) ?? SCREENSHOTS[0];
 
   return (
     <section class="showcase" aria-labelledby="demo">
-      <div class="showcase-head">
-        <div>
-          <h2 id="demo">Demo &amp; previews</h2>
-          <p class="showcase-sub">{DEMO_VIDEO.caption}</p>
-        </div>
+      <h2 id="demo" class="sr-only">
+        Demo video
+      </h2>
+      <div class="media-frame">
+        {active === "video" && DEMO_VIDEO.youtubeId ? (
+          <div class="video-embed">
+            {playing || !DEMO_VIDEO.poster ? (
+              <iframe
+                src={`https://www.youtube-nocookie.com/embed/${DEMO_VIDEO.youtubeId}?autoplay=1&rel=0&modestbranding=1`}
+                title={DEMO_VIDEO.title}
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                allowfullscreen
+              />
+            ) : (
+              <button
+                type="button"
+                class="video-poster"
+                aria-label="Play Frostlight 20-second demo video"
+                mix={on("click", () => setPlaying(true))}
+              >
+                <img
+                  src={DEMO_VIDEO.poster}
+                  alt="macOS Messages running beside an Omarchy Wayland terminal via Frostlight"
+                />
+                <span class="play-pill">
+                  <svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="currentColor"
+                    aria-hidden="true"
+                  >
+                    <path d="M8 5v14l11-7z" />
+                  </svg>
+                  Watch 20s demo
+                </span>
+              </button>
+            )}
+          </div>
+        ) : active === "video" && DEMO_VIDEO.src ? (
+          <video
+            src={DEMO_VIDEO.src}
+            poster={DEMO_VIDEO.poster}
+            controls
+            playsinline
+          />
+        ) : current.src ? (
+          <img src={current.src} alt={current.title} />
+        ) : (
+          <ScenePreview active={current.id} />
+        )}
+      </div>
+
+      <div class="showcase-bar">
+        <p class="showcase-sub">{DEMO_VIDEO.caption}</p>
         <div class="showcase-tabs" role="tablist" aria-label="Preview views">
+          {hasVideo && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={active === "video" ? "true" : "false"}
+              class={active === "video" ? "tab active" : "tab"}
+              mix={on("click", () => setActive("video"))}
+            >
+              Demo video
+            </button>
+          )}
           {SCREENSHOTS.map((item) => (
             <button
               key={item.id}
@@ -162,21 +225,6 @@ export function Showcase() {
             </button>
           ))}
         </div>
-      </div>
-
-      <div class="media-frame">
-        {DEMO_VIDEO.src ? (
-          <video
-            src={DEMO_VIDEO.src}
-            poster={DEMO_VIDEO.poster}
-            controls
-            playsinline
-          />
-        ) : current.src ? (
-          <img src={current.src} alt={current.title} />
-        ) : (
-          <ScenePreview active={current.id} />
-        )}
       </div>
 
       <div class="shot-grid">

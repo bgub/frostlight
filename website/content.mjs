@@ -282,8 +282,8 @@ export function generate() {
 
     if (file === overview) {
       headings.unshift(
+        { id: "demo", text: "Demo video", level: "h2" },
         { id: "agent-prompt", text: "Coding agent prompt", level: "h2" },
-        { id: "demo", text: "Demo & previews", level: "h2" },
       );
     }
 

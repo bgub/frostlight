@@ -108,13 +108,13 @@ function Home() {
         <img
           class="hero-mark"
           src="/frostlight.svg"
-          width="112"
-          height="112"
+          width="96"
+          height="96"
           alt=""
         />
       </div>
-      <AgentPrompt />
       <Showcase />
+      <AgentPrompt />
       <ArticleBody html={home.html} />
     </Layout>
   );

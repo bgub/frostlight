@@ -142,11 +142,13 @@ tests/tray
 tests/unlock.m
 tests/window.c
 website/.gitignore
+website/build-vercel.mjs
 website/check-docs.mjs
 website/content.mjs
 website/overview.md.in
 website/package.json
 website/pnpm-lock.yaml
+website/pnpm-workspace.yaml
 website/public/favicon.svg
 website/public/frostlight.svg
 website/src/content.d.ts
@@ -160,4 +162,6 @@ website/src/server.ts
 website/src/showcase.tsx
 website/src/style.css
 website/tsconfig.json
+website/vercel.json
+website/vercel/index.mjs
 website/vite.config.ts

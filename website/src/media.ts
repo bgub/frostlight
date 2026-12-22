@@ -1,12 +1,17 @@
-// Drop a hosted URL (or /media/demo.mp4) here when ready to swap the
-// interactive preview for a recorded demo video and screenshots.
+// Set `youtubeId` (e.g. "dQw4w9WgXcQ") or `src` (hosted MP4 URL) to show the
+// recorded demo video on the homepage instead of the interactive vector preview.
 export const DEMO_VIDEO: {
+  youtubeId?: string;
   src?: string;
   poster?: string;
+  title: string;
   caption: string;
 } = {
+  youtubeId: "D7_c2Q1395s",
+  poster: "https://i.ytimg.com/vi/D7_c2Q1395s/maxres3.jpg",
+  title: "Frostlight — Mac apps on Linux and Wayland",
   caption:
-    "Per-window Mac apps tiled on Hyprland over SSH-bootstrapped QUIC, plus remote unlock and TCC dialog clicks over Screen Sharing.",
+    "Stream the full Mac desktop or individual apps like Messages tiled on Wayland, resize seamlessly, paste from Linux, and drag in screenshots.",
 };
 
 export interface ScreenshotItem {
