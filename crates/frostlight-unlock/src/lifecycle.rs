@@ -84,26 +84,20 @@ def reap(pid)
   end
 end
 
-# macOS kqueue reports a child exiting without blocking the watcher loop.
-KQUEUE_FN = Fiddle::Function.new(h['kqueue'], [], i)
-KEVENT_FN = Fiddle::Function.new(h['kevent'], [i, p, i, p, i, p], i)
-
-def exit_queue(pid)
-  kq = KQUEUE_FN.call
-  raise "cannot create kqueue: #{Fiddle.last_error}" if kq < 0
-  io = IO.for_fd(kq)
-  # struct kevent on 64-bit macOS: ident, filter, flags, fflags, data, udata.
-  # EVFILT_PROC = -5, EV_ADD | EV_ONESHOT = 0x11, NOTE_EXIT = 0x80000000.
-  ev = [pid, -5, 0x11, 0x80000000, 0, 0].pack('Q<s<S<L<q<Q<')
-  ptr = Fiddle::Pointer[ev]
-  rc = KEVENT_FN.call(kq, ptr, 1, nil, 0, nil)
-  if rc < 0
-    err = Fiddle.last_error
-    io.close
-    return nil if err == Errno::ESRCH::Errno
-    raise "cannot watch Mac console probe: #{err}"
+# SIGCHLD wakes the watcher when a child exits. Only the main loop reaps
+# children, so a signal can never be sent to a reused PID.
+child_r, child_w = IO.pipe
+trap('CHLD') do
+  begin
+    child_w.write_nonblock('.')
+  rescue IO::WaitWritable, IO::WaitReadable, Errno::EINTR, IOError
   end
-  io
+end
+
+def try_reap(pid)
+  !Process.waitpid(pid, Process::WNOHANG).nil?
+rescue Errno::ECHILD
+  true
 end
 
 tokens = []
@@ -195,8 +189,13 @@ begin
     if dirty && probe.nil? && ready && requested != 0
       start_probe.call
     end
-    readers = [STDIN, log_r] + notes
-    readers << probe[:io] if probe
+    if probe && probe[:eof] && try_reap(probe[:pid])
+      probe[:reaped] = true
+      finish_probe.call(true)
+      next
+    end
+    readers = [STDIN, log_r, child_r] + notes
+    readers << probe[:io] if probe && !probe[:eof]
     timeout = probe ? [probe[:deadline] - Process.clock_gettime(Process::CLOCK_MONOTONIC), 0].max : nil
     selected = IO.select(readers, nil, nil, timeout)
     if probe && Process.clock_gettime(Process::CLOCK_MONOTONIC) >= probe[:deadline]
@@ -204,6 +203,13 @@ begin
     end
     next unless selected
     ready_ios = selected[0]
+
+    if ready_ios.include?(child_r)
+      loop do
+        drained = child_r.read_nonblock(4096, exception: false)
+        break unless drained.is_a?(String)
+      end
+    end
 
     if ready_ios.include?(STDIN)
       data = STDIN.read_nonblock(4096, exception: false)
@@ -261,35 +267,17 @@ begin
       end
     end
 
-    if probe && ready_ios.include?(probe[:io])
-      data = probe[:eof] ? nil : probe[:io].read_nonblock(65536, exception: false)
-      if data.nil? || probe[:eof]
-        # The output is complete. Wait for process exit through kqueue, still
-        # bounded by the probe deadline and without blocking other events.
-        exited = false
-        begin
-          exited = !Process.waitpid(probe[:pid], Process::WNOHANG).nil?
-        rescue Errno::ECHILD
-          exited = true
-        end
-        if !exited && !probe[:eof]
-          probe[:io].close
-          probe[:eof] = true
-          queue = exit_queue(probe[:pid])
-          if queue
-            probe[:io] = queue
-            next
-          end
-          begin
-            exited = !Process.waitpid(probe[:pid], Process::WNOHANG).nil?
-          rescue Errno::ECHILD
-            exited = true
-          end
-          raise 'cannot observe Mac console probe exit' unless exited
-        end
-        if exited
+    if probe && !probe[:eof] && ready_ios.include?(probe[:io])
+      data = probe[:io].read_nonblock(65536, exception: false)
+      if data.nil?
+        # Output is complete. Reap now or when SIGCHLD reports the exit,
+        # without blocking other events and still bounded by the deadline.
+        if try_reap(probe[:pid])
           probe[:reaped] = true
           finish_probe.call(true)
+        else
+          probe[:io].close
+          probe[:eof] = true
         end
       elsif data != :wait_readable
         probe[:buf] << data
