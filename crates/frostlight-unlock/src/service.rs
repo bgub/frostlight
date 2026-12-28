@@ -538,6 +538,8 @@ pub fn ensure_unlocked(machine: &Machine) -> Result<()> {
         "XDG_CURRENT_DESKTOP",
         "FROSTLIGHT_UNLOCK_SIZE",
         "FROSTLIGHT_UNLOCK_POINTER_SCALE",
+        "FROSTLIGHT_UNLOCK_MARKER",
+        "FROSTLIGHT_UNLOCK_ATTEMPT",
     ] {
         if let Ok(val) = env::var(var)
             && !val.is_empty()
@@ -619,8 +621,11 @@ pub fn serve(machine: &Machine) -> Result<()> {
     let initial_display_id = initial.status.main_display_id();
 
     let warm_host = machine.host.clone();
+    let deadline = crate::reconnect::DeadlineGuard::new();
+    let warm_deadline = Arc::clone(&deadline.0);
     let warmup = thread::spawn(move || -> Result<Tunnel> {
         let mut tun = Tunnel::open(&warm_host)?;
+        tun.set_deadline(&warm_deadline);
         let (r, w) = tun.io_mut();
         auth::hello(r, w)?;
         Ok(tun)
@@ -628,39 +633,33 @@ pub fn serve(machine: &Machine) -> Result<()> {
 
     let mut pending = Some(password::prompt(&user, &machine.host)?);
 
-    let recheck = probe::observe(machine, Some((session_id, &user)))?;
+    deadline.arm();
+    let recheck = probe::observe_for_reconnect(machine, session_id, &user, &deadline.0)?;
     ensure!(
         recheck.locked,
         "Mac was unlocked while waiting for password"
     );
 
-    let open_fresh = || -> Result<Tunnel> {
-        let mut fresh = Tunnel::open(&machine.host)?;
-        let (r, w) = fresh.io_mut();
-        auth::hello(r, w)?;
-        Ok(fresh)
-    };
-
-    let tunnel = match warmup.join() {
-        Ok(Ok(mut warmed)) => {
-            if warmed.waiting() {
-                warmed
-            } else {
-                drop(warmed);
-                open_fresh()?
-            }
-        }
-        _ => open_fresh()?,
+    let initial_tunnel = match warmup.join() {
+        Ok(result) => result,
+        Err(_) => bail!("Screen Sharing connection thread panicked"),
     };
 
     let target_size = detect_display_size();
-    let (_tunnel_guard, mut reader, mut writer) = tunnel.split();
-    let wrap_key = auth::login(
-        &mut reader,
-        &mut writer,
+    let (session, wrap_key) = crate::reconnect::connect_and_login(
+        machine,
+        session_id,
         &user,
         pending.as_ref().expect("pending password"),
+        initial_tunnel,
+        &deadline.0,
     )?;
+    drop(deadline);
+    let crate::reconnect::Session {
+        guard: _tunnel_guard,
+        mut reader,
+        mut writer,
+    } = session;
     let (mut tx, mut rx) = channel::start(&mut reader, &mut writer, wrap_key, target_size)?;
     let activated_at = Instant::now();
 

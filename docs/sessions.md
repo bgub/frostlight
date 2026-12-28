@@ -92,6 +92,17 @@ Linux (frostlight-unlock)                        macOS (screensharingd)
    (`-W 127.0.0.1:5900`) and completes the RFB `3.889` greeting so the channel
    is warm the moment you hit Enter. Your password is never written to disk and
    is zeroized right after delivery.
+   If macOS closes the connection before authentication completes, for example
+   while a previous Screen Sharing viewer is closing, the helper subscribes to
+   macOS Screen Sharing lifecycle events and retries the connection. The RFB
+   handshake determines readiness. There are at most four connection attempts,
+   and the connection and authentication phase is limited to 30 seconds after
+   the password is entered. The helper never retries within the same unlock
+   after it has started sending the username or the SRP response. An explicit rejection is
+   returned immediately. Callers can optionally set
+   `FROSTLIGHT_UNLOCK_MARKER` to an absolute file path and
+   `FROSTLIGHT_UNLOCK_ATTEMPT` to an identifier; the helper then records only
+   explicit credential rejections in that file.
 3. **Apple SRP-6a authentication:** `frostlight-unlock` authenticates to
    `screensharingd` using Apple's RFB security type `30` (RSA-wrapped username
    + RFC 3526 Group 16 4096-bit SRP-6a with PBKDF2-HMAC-SHA512) and unwraps the

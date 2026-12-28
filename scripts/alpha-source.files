@@ -93,6 +93,7 @@ crates/frostlight-unlock/src/channel.rs
 crates/frostlight-unlock/src/main.rs
 crates/frostlight-unlock/src/password.rs
 crates/frostlight-unlock/src/probe.rs
+crates/frostlight-unlock/src/reconnect.rs
 crates/frostlight-unlock/src/service.rs
 crates/frostlight-unlock/src/tunnel.rs
 docs/adaptive.md

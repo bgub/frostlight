@@ -2,6 +2,7 @@ mod auth;
 mod channel;
 mod password;
 mod probe;
+mod reconnect;
 mod service;
 mod tunnel;
 
@@ -13,6 +14,10 @@ const USAGE: &str = "usage: frostlight unlock [--machine HOST_OR_ID] <ensure|sta
 
 fn main() -> Result<()> {
     let raw: Vec<String> = env::args().skip(1).collect();
+    if raw == ["--reconnect-capability"] {
+        println!("{}", reconnect::CAPABILITY);
+        return Ok(());
+    }
     if matches!(raw.first().map(String::as_str), Some("-h" | "--help")) {
         println!("{USAGE}");
         return Ok(());

@@ -30,11 +30,13 @@ pub struct Tunnel {
     child: Option<Child>,
     stdin: Option<ChildStdin>,
     stdout: Option<ChildStdout>,
+    registration: Option<crate::reconnect::Registration>,
 }
 
 /// Keeps the underlying SSH tunnel child process alive and cleans it up on Drop.
 pub struct TunnelGuard {
     child: Child,
+    registration: Option<crate::reconnect::Registration>,
 }
 
 impl Tunnel {
@@ -53,7 +55,15 @@ impl Tunnel {
             child: Some(child),
             stdin: Some(stdin),
             stdout: Some(stdout),
+            registration: None,
         })
+    }
+
+    pub fn set_deadline(&mut self, deadline: &std::sync::Arc<crate::reconnect::Deadline>) {
+        self.registration = None;
+        if let Some(child) = self.child.as_ref() {
+            self.registration = Some(deadline.register(child.id()));
+        }
     }
 
     pub fn io_mut(&mut self) -> (&mut ChildStdout, &mut ChildStdin) {
@@ -68,7 +78,22 @@ impl Tunnel {
         let Some(child) = self.child.as_mut() else {
             return false;
         };
-        if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+        if self.registration.is_some() {
+            // Keep the child unreaped so the deadline cannot signal a reused PID.
+            // SAFETY: info is a valid output structure and the child belongs to us.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let rc = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    child.id() as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            if rc != 0 || unsafe { info.si_pid() } != 0 {
+                return false;
+            }
+        } else if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
             return false;
         }
         self.stdout
@@ -80,12 +105,21 @@ impl Tunnel {
         let stdout = self.stdout.take().expect("tunnel stdout present");
         let stdin = self.stdin.take().expect("tunnel stdin present");
         let child = self.child.take().expect("tunnel child present");
-        (TunnelGuard { child }, stdout, stdin)
+        let registration = self.registration.take();
+        (
+            TunnelGuard {
+                child,
+                registration,
+            },
+            stdout,
+            stdin,
+        )
     }
 }
 
 impl Drop for Tunnel {
     fn drop(&mut self) {
+        self.registration = None;
         if let Some(child) = self.child.as_mut() {
             let _ = child.kill();
             let _ = child.wait();
@@ -95,6 +129,7 @@ impl Drop for Tunnel {
 
 impl Drop for TunnelGuard {
     fn drop(&mut self) {
+        self.registration = None;
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
