@@ -18,7 +18,6 @@ use std::time::{Duration, Instant};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(25);
 const STARTUP_POLL_DELAY: Duration = Duration::from_millis(40);
-const MONITOR_INTERVAL: Duration = Duration::from_secs(5);
 const STOP_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 const STOP_LOCK_POLL: Duration = Duration::from_millis(250);
 const MAX_POINTER_CLIENTS: usize = 8;
@@ -385,6 +384,62 @@ fn unit_active(unit: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
+fn unit_deactivating(unit: &str) -> bool {
+    Command::new("systemctl")
+        .args(["--user", "show", "--property=ActiveState", "--value", unit])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|out| out.status.success() && out.stdout.trim_ascii() == b"deactivating")
+}
+
+fn unit_gone(show: &str) -> bool {
+    let mut load = None;
+    let mut active = None;
+    let mut pid = None;
+    for line in show.lines() {
+        if let Some(v) = line.strip_prefix("LoadState=") {
+            load = Some(v);
+        } else if let Some(v) = line.strip_prefix("ActiveState=") {
+            active = Some(v);
+        } else if let Some(v) = line.strip_prefix("MainPID=") {
+            pid = Some(v);
+        }
+    }
+    load == Some("not-found") && active == Some("inactive") && pid == Some("0")
+}
+
+/// Stop the previous unlock service. A transient unit with --collect can
+/// finish and disappear between observing it and stopping it.
+fn stop_previous_unit(unit: &str) -> Result<()> {
+    let stopped = Command::new("systemctl")
+        .args(["--user", "stop", unit])
+        .stdin(Stdio::null())
+        .status()
+        .context("stopping the previous unlock service")?;
+    if stopped.success() {
+        return Ok(());
+    }
+    let state = Command::new("systemctl")
+        .args([
+            "--user",
+            "show",
+            "--property=LoadState",
+            "--property=ActiveState",
+            "--property=MainPID",
+            unit,
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .context("checking the previous unlock service")?;
+    ensure!(
+        state.status.success() && unit_gone(&String::from_utf8_lossy(&state.stdout)),
+        "Could not stop the previous unlock service"
+    );
+    Ok(())
+}
+
 fn notify_ready() -> Result<()> {
     let Some(raw) = env::var_os("NOTIFY_SOCKET") else {
         return Ok(());
@@ -422,7 +477,10 @@ struct HyprMonitor {
 
 fn parse_size_env(raw: &str) -> Option<(u32, u32)> {
     let (w, h) = raw.trim().split_once(['x', 'X'])?;
-    Some(channel::normalize_display_size(w.parse().ok()?, h.parse().ok()?))
+    Some(channel::normalize_display_size(
+        w.parse().ok()?,
+        h.parse().ok()?,
+    ))
 }
 
 fn hyprland_display_size() -> Option<(u32, u32)> {
@@ -502,13 +560,28 @@ pub fn ensure_unlocked(machine: &Machine) -> Result<()> {
     let _lock = acquire_lock(machine)?;
     let unit = unit_name(machine);
 
+    // A service that is finishing Screen Sharing teardown is not active, but
+    // its name and the Mac connection are not free until it has exited.
+    if unit_deactivating(&unit) {
+        stop_previous_unit(&unit)?;
+    }
+
     if unit_active(&unit) {
         let obs = probe::observe(machine, None)?;
-        ensure!(
-            !obs.locked && obs.status.has_active_main_display(),
-            "Unlock service is running, but Mac virtual display is not unlocked and ready"
-        );
-        return Ok(());
+        if !obs.locked {
+            ensure!(
+                obs.status.has_active_main_display(),
+                "Unlock service is running, but Mac virtual display is not unlocked and ready"
+            );
+            return Ok(());
+        }
+        // Fallback for a service whose lock watcher stopped. Stopping blocks until it exits.
+        stop_previous_unit(&unit)?;
+    }
+
+    // The service may also have started stopping between the checks above.
+    if unit_deactivating(&unit) {
+        stop_previous_unit(&unit)?;
     }
 
     let initial = probe::observe(machine, None)?;
@@ -530,6 +603,9 @@ pub fn ensure_unlocked(machine: &Machine) -> Result<()> {
         "--property=TimeoutStartSec=5min",
         "--property=LimitCORE=0",
         "--property=TimeoutStopSec=10s",
+        // Signal only the service itself so it can observe Screen Sharing
+        // teardown before systemd removes the remaining processes.
+        "--property=KillMode=mixed",
     ]);
     for var in [
         "WAYLAND_DISPLAY",
@@ -586,7 +662,10 @@ pub fn stop(machine: &Machine) -> Result<()> {
         .status();
 
     let _lock = acquire_lock(machine)?;
-    ensure!(!unit_active(&unit), "Frostlight unlock service is still active");
+    ensure!(
+        !unit_active(&unit),
+        "Frostlight unlock service is still active"
+    );
 
     let deadline = Instant::now() + STOP_LOCK_TIMEOUT;
     let locked_obs = loop {
@@ -614,6 +693,8 @@ pub fn stop(machine: &Machine) -> Result<()> {
 }
 
 pub fn serve(machine: &Machine) -> Result<()> {
+    // Declared first so it is dropped after the tunnel and pointer server.
+    let mut lifecycle = crate::lifecycle::Lifecycle::new()?;
     let initial = probe::observe(machine, None)?;
     ensure!(initial.locked, "Mac is already unlocked");
     let session_id = initial.status.session_id;
@@ -656,10 +737,12 @@ pub fn serve(machine: &Machine) -> Result<()> {
     )?;
     drop(deadline);
     let crate::reconnect::Session {
-        guard: _tunnel_guard,
+        guard: mut tunnel_guard,
         mut reader,
         mut writer,
     } = session;
+    tunnel_guard.attach_lifecycle(Arc::clone(&lifecycle.shared), &reader, &writer)?;
+    lifecycle.start(&machine.host, tunnel_guard.pid(), session_id, &user);
     let (mut tx, mut rx) = channel::start(&mut reader, &mut writer, wrap_key, target_size)?;
     let activated_at = Instant::now();
 
@@ -667,14 +750,20 @@ pub fn serve(machine: &Machine) -> Result<()> {
     let server_ready = Arc::new(AtomicBool::new(false));
     let reader_flag = Arc::clone(&reader_alive);
     let ready_flag = Arc::clone(&server_ready);
+    let reader_lifecycle = Arc::clone(&lifecycle.shared);
     thread::spawn(move || {
         while rx.receive(&mut reader).is_ok() {
             ready_flag.store(true, Ordering::SeqCst);
         }
         reader_flag.store(false, Ordering::SeqCst);
+        reader_lifecycle.channel_closed();
     });
 
-    let unlock_display_id = loop {
+    loop {
+        if lifecycle.shared.stop_requested() {
+            drop(pending);
+            bail!("Unlock service stopped during startup");
+        }
         if !reader_alive.load(Ordering::SeqCst) {
             drop(pending);
             bail!("Screen Sharing control channel closed");
@@ -682,7 +771,7 @@ pub fn serve(machine: &Machine) -> Result<()> {
 
         let obs = probe::observe(machine, Some((session_id, &user)))?;
         if !obs.locked && obs.status.display_ready_for(target_size) {
-            break obs.status.displays[0].id;
+            break;
         }
 
         if pending.is_some()
@@ -705,7 +794,7 @@ pub fn serve(machine: &Machine) -> Result<()> {
 
                 let fresh = probe::observe(machine, Some((session_id, &user)))?;
                 if !fresh.locked && fresh.status.display_ready_for(target_size) {
-                    break fresh.status.displays[0].id;
+                    break;
                 }
                 ensure!(
                     fresh
@@ -724,7 +813,7 @@ pub fn serve(machine: &Machine) -> Result<()> {
             bail!("Timed out waiting for Mac to unlock");
         }
         thread::sleep(STARTUP_POLL_DELAY);
-    };
+    }
 
     drop(pending);
     let _pointer = match input_socket_path(machine).and_then(bind_pointer_listener) {
@@ -741,43 +830,23 @@ pub fn serve(machine: &Machine) -> Result<()> {
             ChannelGuard::Idle(writer)
         }
     };
-    notify_ready()?;
-
-    let mut query_errors = 0u32;
-    loop {
-        thread::sleep(MONITOR_INTERVAL);
-        if !reader_alive.load(Ordering::SeqCst) {
-            eprintln!("Screen Sharing control channel closed");
-            break;
-        }
-        match probe::query_console(machine) {
-            Ok(st) => {
-                query_errors = 0;
-                if !st.console || st.session_id != session_id || st.user != user {
-                    eprintln!("Mac console session changed");
-                    break;
-                }
-                if st.locked == Some(true) {
-                    eprintln!("Mac locked");
-                    break;
-                }
-                if !st.unlock_display_active(unlock_display_id, target_size) {
-                    eprintln!("Virtual display no longer active");
-                    break;
-                }
-                // `st.locked == None` (e.g. Secure Input active in a password
-                // prompt or terminal) is not a lock; keep the session alive.
-            }
-            Err(e) => {
-                query_errors += 1;
-                eprintln!("Console poll error ({query_errors}): {e:#}");
-                if query_errors >= 3 {
-                    break;
-                }
-            }
-        }
+    lifecycle.activate();
+    if let Err(e) = lifecycle
+        .check_ready(session_id, &user)
+        .and_then(|()| notify_ready())
+    {
+        lifecycle.prepare_close();
+        drop(tunnel_guard);
+        drop(_pointer);
+        return Err(e);
     }
 
+    lifecycle.wait(session_id, &user);
+    lifecycle.prepare_close();
+    // Close the tunnel first to unblock any pointer write, then stop the
+    // pointer server. Dropping lifecycle waits for Screen Sharing teardown.
+    drop(tunnel_guard);
+    drop(_pointer);
     Ok(())
 }
 
@@ -867,10 +936,7 @@ mod tests {
         let mut viewer = UnixStream::connect(&path)?;
         viewer.write_all(b"P 0 0 0\nP 1 32768 32768\n")?;
         viewer.flush()?;
-        assert_eq!(
-            rx.receive(&mut rfb_peer)?,
-            channel::pointer_event(0, 0, 0)
-        );
+        assert_eq!(rx.receive(&mut rfb_peer)?, channel::pointer_event(0, 0, 0));
         assert_eq!(
             rx.receive(&mut rfb_peer)?,
             channel::pointer_event(1, 1440, 932)
@@ -895,5 +961,14 @@ mod tests {
         assert!(!path.exists());
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn only_collected_unlock_units_are_treated_as_gone() {
+        assert!(unit_gone("LoadState=not-found\nActiveState=inactive\nMainPID=0\n"));
+        assert!(!unit_gone("LoadState=loaded\nActiveState=inactive\nMainPID=0\n"));
+        assert!(!unit_gone("LoadState=loaded\nActiveState=deactivating\nMainPID=42\n"));
+        assert!(!unit_gone("LoadState=not-found\nActiveState=inactive\nMainPID=42\n"));
+        assert!(!unit_gone(""));
     }
 }

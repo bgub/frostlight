@@ -90,6 +90,7 @@ crates/frostlight-session/src/settings.rs
 crates/frostlight-unlock/Cargo.toml
 crates/frostlight-unlock/src/auth.rs
 crates/frostlight-unlock/src/channel.rs
+crates/frostlight-unlock/src/lifecycle.rs
 crates/frostlight-unlock/src/main.rs
 crates/frostlight-unlock/src/password.rs
 crates/frostlight-unlock/src/probe.rs

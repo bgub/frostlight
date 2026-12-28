@@ -118,9 +118,13 @@ Linux (frostlight-unlock)                        macOS (screensharingd)
    via `unlock-probe` before transmitting the encrypted password burst **once**
    (never replayed).
 6. **Steady-state monitoring:** Once unlocked, `systemd` receives `READY=1` and
-   Frostlight connects normally. A low-overhead 5-second monitor keeps the
+   Frostlight connects normally. The helper keeps the
    Screen Sharing control channel alive until the Mac locks, the console
-   session changes, or you run `frostlight unlock stop`. Secondary displays
+   session changes, the control channel closes, or you run `frostlight unlock stop`.
+   macOS notifications trigger a fresh check of the console state, so no
+   periodic status polling is needed. Before the unlock service exits, it closes
+   the connection and waits for Screen Sharing to finish disconnecting (at most
+   five seconds), allowing the next launch to connect immediately. Secondary displays
    (such as `frostlight Stage` for app mirrors) are allowed alongside the
    unlock virtual display.
 

@@ -188,7 +188,7 @@ fn is_lifecycle_event(line: &str) -> bool {
         || l.contains("daemon gone")
 }
 
-fn quote(s: &str) -> String {
+pub(crate) fn quote(s: &str) -> String {
     let mut out = String::from("'");
     for c in s.chars() {
         if c == '\'' {

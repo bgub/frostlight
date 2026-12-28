@@ -1,5 +1,6 @@
 mod auth;
 mod channel;
+mod lifecycle;
 mod password;
 mod probe;
 mod reconnect;
@@ -16,6 +17,10 @@ fn main() -> Result<()> {
     let raw: Vec<String> = env::args().skip(1).collect();
     if raw == ["--reconnect-capability"] {
         println!("{}", reconnect::CAPABILITY);
+        return Ok(());
+    }
+    if raw == ["--lock-events-capability"] {
+        println!("{}", lifecycle::CAPABILITY);
         return Ok(());
     }
     if matches!(raw.first().map(String::as_str), Some("-h" | "--help")) {
