@@ -1,7 +1,13 @@
 use crate::protocol::{Size, wire::VIDEO_LIMIT};
 use anyhow::{Context, Result, ensure};
-use sdl3_sys::everything::{SDL_COLORSPACE_YUV_DEFAULT, SDL_Colorspace, SDL_Texture};
-use std::{ffi::c_void, ptr::NonNull};
+use sdl3_sys::everything::{
+    SDL_COLORSPACE_YUV_DEFAULT, SDL_Colorspace, SDL_PIXELFORMAT_IYUV, SDL_PIXELFORMAT_NV12,
+    SDL_PixelFormat, SDL_Renderer, SDL_Texture,
+};
+use std::{
+    ffi::c_void,
+    ptr::{NonNull, null_mut},
+};
 
 type Ptr = *mut c_void;
 unsafe extern "C" {
@@ -20,15 +26,39 @@ unsafe extern "C" {
     fn frostlight_receive(
         ctx: Ptr,
         frame: Ptr,
+        drm: *mut Ptr,
         w: *mut i32,
         h: *mut i32,
         color: *mut SDL_Colorspace,
     ) -> i32;
+    fn frostlight_frame_is_nv12(frame: Ptr) -> bool;
+    fn frostlight_dmabuf_init(renderer: *mut SDL_Renderer) -> Ptr;
+    fn frostlight_dmabuf_free(dmabuf: Ptr);
+    fn frostlight_dmabuf_import(
+        dmabuf: Ptr,
+        renderer: *mut SDL_Renderer,
+        texture: *mut SDL_Texture,
+        drm: Ptr,
+    ) -> bool;
     fn frostlight_upload(texture: *mut SDL_Texture, frame: Ptr) -> bool;
+}
+
+pub struct Dmabuf(Ptr);
+impl Dmabuf {
+    pub unsafe fn new(renderer: *mut SDL_Renderer) -> Option<Self> {
+        let ptr = unsafe { frostlight_dmabuf_init(renderer) };
+        (!ptr.is_null()).then_some(Self(ptr))
+    }
+}
+impl Drop for Dmabuf {
+    fn drop(&mut self) {
+        unsafe { frostlight_dmabuf_free(self.0) }
+    }
 }
 
 pub struct Frame {
     raw: Ptr,
+    drm: Ptr,
     pub size: Size,
     pub color: SDL_Colorspace,
 }
@@ -37,10 +67,31 @@ pub struct Frame {
 unsafe impl Send for Frame {}
 impl Drop for Frame {
     fn drop(&mut self) {
-        unsafe { av_frame_free(&mut self.raw) }
+        unsafe {
+            av_frame_free(&mut self.drm);
+            av_frame_free(&mut self.raw);
+        }
     }
 }
 impl Frame {
+    pub fn pixel_format(&self) -> SDL_PixelFormat {
+        if unsafe { frostlight_frame_is_nv12(self.raw) } {
+            SDL_PIXELFORMAT_NV12
+        } else {
+            SDL_PIXELFORMAT_IYUV
+        }
+    }
+    pub fn has_dmabuf(&self) -> bool {
+        !self.drm.is_null()
+    }
+    pub unsafe fn import_dmabuf(
+        &self,
+        dmabuf: &Dmabuf,
+        renderer: *mut SDL_Renderer,
+        texture: *mut SDL_Texture,
+    ) -> bool {
+        unsafe { frostlight_dmabuf_import(dmabuf.0, renderer, texture, self.drm) }
+    }
     pub unsafe fn upload(&self, texture: *mut SDL_Texture) -> bool {
         unsafe { frostlight_upload(texture, self.raw) }
     }
@@ -96,6 +147,9 @@ pub struct Decoder {
     reported: Option<Size>,
     history: Vec<Packet>,
     bytes: usize,
+    replayable: bool,
+    #[cfg(test)]
+    fail_next_hw: bool,
 }
 impl Drop for Decoder {
     fn drop(&mut self) {
@@ -111,7 +165,7 @@ impl Decoder {
         };
         Self::open(vaapi)
     }
-    fn open(vaapi: bool) -> Result<Self> {
+    pub(super) fn open(vaapi: bool) -> Result<Self> {
         ensure!(
             unsafe { frostlight_codec_abi() },
             "FFmpeg libraries do not match the headers used to build Frostlight"
@@ -132,6 +186,9 @@ impl Decoder {
             reported: None,
             history: Vec::new(),
             bytes: 0,
+            replayable: true,
+            #[cfg(test)]
+            fail_next_hw: false,
         };
         ensure!(!decoder.packet.0.is_null(), "allocating H.264 packet");
         Ok(decoder)
@@ -150,10 +207,12 @@ impl Decoder {
             if restart_point(data) {
                 self.history.clear();
                 self.bytes = 0;
+                self.replayable = true;
             }
             match self.hardware(len) {
                 Ok(frame) => return Ok(frame),
                 Err(err) => {
+                    ensure!(self.replayable, "VAAPI: {err}");
                     eprintln!(
                         "VAAPI: {err}. Restoring {} packets in software",
                         self.history.len()
@@ -179,20 +238,31 @@ impl Decoder {
         Ok(frame)
     }
     fn hardware(&mut self, len: usize) -> Result<Frame> {
-        // Switch proactively while every reference is still available.
+        #[cfg(test)]
         ensure!(
-            self.history.len() < MAX_GOP && self.bytes + len <= MAX_HISTORY,
-            "replay limit reached"
+            !std::mem::take(&mut self.fail_next_hw),
+            "injected hardware decode failure"
         );
         let frame = self.picture(self.packet.0)?;
-        let packet = Packet(unsafe { av_packet_clone(self.packet.0) });
-        ensure!(!packet.0.is_null(), "retaining compressed reference");
         if self.reported != Some(frame.size) {
             self.reported = Some(frame.size);
             eprintln!("H.264 VAAPI decoded {}x{}", frame.size.0, frame.size.1);
         }
-        self.history.push(packet);
-        self.bytes += len;
+        // Keep the compressed GOP replay buffer opportunistic: never disable a
+        // healthy VAAPI decoder just because a high-bitrate GOP exceeds the
+        // memory cap. Free the buffer until the next IDR restart point instead.
+        if self.replayable {
+            if self.history.len() < MAX_GOP && self.bytes + len <= MAX_HISTORY {
+                let packet = Packet(unsafe { av_packet_clone(self.packet.0) });
+                ensure!(!packet.0.is_null(), "retaining compressed reference");
+                self.history.push(packet);
+                self.bytes += len;
+            } else {
+                self.history.clear();
+                self.bytes = 0;
+                self.replayable = false;
+            }
+        }
         Ok(frame)
     }
     fn recover(&mut self) -> Result<()> {
@@ -212,12 +282,20 @@ impl Decoder {
     fn receive(&self) -> Result<Option<Frame>> {
         let mut f = Frame {
             raw: unsafe { av_frame_alloc() },
+            drm: null_mut(),
             size: Size(0, 0),
             color: SDL_COLORSPACE_YUV_DEFAULT,
         };
         ensure!(!f.raw.is_null(), "allocating video frame");
         let result = unsafe {
-            frostlight_receive(self.ctx, f.raw, &mut f.size.0, &mut f.size.1, &mut f.color)
+            frostlight_receive(
+                self.ctx,
+                f.raw,
+                &mut f.drm,
+                &mut f.size.0,
+                &mut f.size.1,
+                &mut f.color,
+            )
         };
         ensure!(result >= 0, "H.264 decode error {result}");
         Ok((result == 1).then_some(f))
@@ -253,10 +331,39 @@ fn software_replays_references_without_a_gpu() -> Result<()> {
     decoder.reported = Some(Size(16, 16)); // Suppress hardware diagnostics for this stand-in.
     let first = decoder.decode(&idr)?;
     assert_eq!(decoder.history.len(), 1);
-    decoder.bytes = MAX_HISTORY;
+    decoder.fail_next_hw = true;
     let second = decoder.decode(&predicted)?;
     assert!(!decoder.vaapi && decoder.history.is_empty());
     assert!(unsafe { frostlight_same_picture(first.raw, second.raw) });
+    Ok(())
+}
+
+#[test]
+fn replay_limit_drops_history_without_disabling_vaapi() -> Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let idr = STANDARD.decode(
+        "AAAAAQkQAAAAAWdkAAqssj2AiAAAAwAIAAADAYR4kTJAAAAAAWjrw8siwAAAAWWIhAS//ujJ/MsteeZ1GomWWg+d",
+    )?;
+    let predicted = STANDARD.decode("AAAAAQkwAAABQZo7EEv//uA=")?;
+    let mut decoder = Decoder::open(false)?;
+    decoder.vaapi = true;
+    decoder.reported = Some(Size(16, 16));
+    let first = decoder.decode(&idr)?;
+    assert!(decoder.vaapi && decoder.replayable && decoder.history.len() == 1);
+
+    // Exceeding MAX_HISTORY on a healthy VAAPI stream must free replay memory
+    // and stay on VAAPI rather than forcing a software fallback.
+    decoder.bytes = MAX_HISTORY;
+    let second = decoder.decode(&predicted)?;
+    assert!(decoder.vaapi);
+    assert!(!decoder.replayable);
+    assert!(decoder.history.is_empty() && decoder.bytes == 0);
+    assert!(unsafe { frostlight_same_picture(first.raw, second.raw) });
+
+    // The next IDR restart point re-arms replay history.
+    let third = decoder.decode(&idr)?;
+    assert!(decoder.vaapi && decoder.replayable && decoder.history.len() == 1);
+    assert!(unsafe { frostlight_same_picture(first.raw, third.raw) });
     Ok(())
 }
 
@@ -364,15 +471,17 @@ fn avd_equivalence() -> Result<()> {
             .collect();
         assert_eq!(offsets.len(), 120);
         offsets.push(data.len());
+        let mut held: [Option<Frame>; 2] = [None, None];
         for (i, pair) in offsets.windows(2).enumerate() {
             let input = &data[pair[0]..pair[1]];
             if clip == 2 && i == 77 {
                 assert_eq!(auto.history.len(), 77);
-                auto.bytes = MAX_HISTORY; // trigger fallback partway through a reference chain
+                auto.fail_next_hw = true; // trigger fallback partway through a reference chain
             }
             let a = software.decode(input)?;
             let b = auto.decode(input)?;
             assert_eq!(auto.vaapi, clip < 2 || i < 77);
+            assert_eq!(b.has_dmabuf(), auto.vaapi);
             if clip == 0 && i == 60 {
                 assert_eq!(auto.history.len(), 1);
             }
@@ -381,6 +490,9 @@ fn avd_equivalence() -> Result<()> {
                 unsafe { frostlight_same_picture(a.raw, b.raw) },
                 "mismatch at {size} frame {i}"
             );
+            // Hold two frames across decodes and resizes like Display does,
+            // ensuring VAAPI surface pools never starve.
+            held[1] = held[0].replace(b);
         }
     }
     Ok(())

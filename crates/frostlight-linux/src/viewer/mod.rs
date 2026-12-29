@@ -318,6 +318,7 @@ fn view(
             &mut frames,
             started,
         );
+        display.release_frames();
         let _ = socket.shutdown(Shutdown::Both);
         (result, worker.join().unwrap())
     });
