@@ -1864,10 +1864,12 @@ name = "frostlight-proto"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "hex",
  "quinn",
  "rcgen",
  "rustls",
  "sha2 0.10.9",
+ "subtle",
  "tokio",
 ]
 

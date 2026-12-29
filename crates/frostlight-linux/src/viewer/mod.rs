@@ -187,7 +187,7 @@ fn connect_stream(request: &str, o: &Options, reconnect: bool) -> Result<(UnixSt
     }
     let (ssh_sock, ssh) = launch(
         o.machine
-            .stream_ssh(&format!("quic wire2 {access} {request}"), reconnect)?,
+            .stream_ssh(&format!("quic2 wire2 {access} {request}"), reconnect)?,
     )?;
     match crate::quic::connect(ssh_sock)? {
         crate::quic::ConnectOutcome::Quic(s) | crate::quic::ConnectOutcome::Fallback(s) => {

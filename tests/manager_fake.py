@@ -133,9 +133,9 @@ def ssh():
         with socket.socket(socket.AF_UNIX) as check:
             check.settimeout(1)
             check.connect(path)
-    if request.startswith("quic wire2 "):
+    if request.startswith("quic2 wire2 "):
         send(b"QUIC_UNAVAILABLE\n")
-        stream(request.removeprefix("quic "))
+        stream(request.removeprefix("quic2 "))
     elif request.startswith("wire2 "):
         stream(request)
     elif request == "capabilities":

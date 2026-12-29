@@ -1,8 +1,8 @@
 // Optional SSH-bootstrapped QUIC transport for FROST2 sessions.
 //
 // SSH authenticates the peer, launches the Mac worker and exchanges an
-// ephemeral UDP port plus the SHA-256 fingerprint of an in-memory TLS 1.3
-// certificate. Audio (and small cursors) use unreliable QUIC datagrams;
+// ephemeral UDP port, a TLS certificate pin and a per-session viewer secret.
+// Audio (and small cursors) use unreliable QUIC datagrams;
 // video, control/input/ACKs and bulk clipboard transfers use separate
 // prioritized QUIC streams. If UDP cannot connect, the session falls back
 // transparently to the already-open SSH pipe.
@@ -29,9 +29,11 @@ use rustls::{
 use sha2::{Digest, Sha256};
 #[cfg(any(target_os = "macos", test))]
 use std::io::{BufRead, BufReader};
+#[cfg(any(target_os = "linux", test))]
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::{
     io::{self, Read, Write},
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, SocketAddr},
     os::unix::net::UnixStream as StdUnixStream,
     sync::Arc,
     time::Duration,
@@ -82,6 +84,7 @@ fn build_runtime() -> Result<tokio::runtime::Runtime> {
         .build()?)
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn unspecified_addr(ip: IpAddr) -> SocketAddr {
     match ip {
         IpAddr::V4(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
@@ -246,12 +249,14 @@ fn ssh_server_ip() -> Option<IpAddr> {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn parse_bootstrap(line: &str) -> Option<(SocketAddr, String)> {
-    let rest = line.strip_prefix("QUIC1 ")?.trim_end_matches(['\r', '\n']);
+fn parse_bootstrap(line: &str) -> Option<(SocketAddr, String, [u8; 32])> {
+    let rest = line.strip_prefix("QUIC2 ")?.trim_end_matches(['\r', '\n']);
     let mut parts = rest.split(' ');
     let ip: IpAddr = parts.next()?.parse().ok()?;
     let port: u16 = parts.next()?.parse().ok()?;
     let fp = parts.next()?;
+    let mut secret = [0; 32];
+    hex::decode_to_slice(parts.next()?, &mut secret).ok()?;
     if parts.next().is_some()
         || port == 0
         || ip.is_unspecified()
@@ -260,7 +265,41 @@ fn parse_bootstrap(line: &str) -> Option<(SocketAddr, String)> {
     {
         return None;
     }
-    Some((SocketAddr::new(ip, port), fp.to_owned()))
+    Some((SocketAddr::new(ip, port), fp.to_owned(), secret))
+}
+
+// Only a viewer that received the SSH bootstrap may reach the worker. Keep
+// accepting while other candidates are incomplete, under one global deadline.
+#[cfg(any(target_os = "macos", test))]
+async fn authenticated_viewer(
+    endpoint: &Endpoint,
+    secret: [u8; 32],
+) -> Option<(quinn::Connection, quinn::SendStream, quinn::RecvStream)> {
+    use subtle::ConstantTimeEq;
+    let mut pending = tokio::task::JoinSet::new();
+    loop {
+        tokio::select! {
+            incoming = endpoint.accept(), if pending.len() < 16 => {
+                let incoming = incoming?;
+                pending.spawn(async move {
+                    let conn = incoming.await.ok()?;
+                    let (send, mut recv) = conn.accept_bi().await.ok()?;
+                    let mut proof = [0; 32];
+                    recv.read_exact(&mut proof).await.ok()?;
+                    if !bool::from(secret.ct_eq(&proof)) {
+                        conn.close(1u32.into(), b"authentication failed");
+                        return None;
+                    }
+                    Some((conn, send, recv))
+                });
+            }
+            result = pending.join_next(), if !pending.is_empty() => {
+                if let Some(Ok(Some(viewer))) = result {
+                    return Some(viewer);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -307,7 +346,11 @@ where
     let fingerprint = sha256_hex(cert_der.as_ref());
     let key_der =
         PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(certified.key_pair.serialize_der()));
-    let tls_server = rustls::ServerConfig::builder_with_provider(crypto_provider())
+    let provider = crypto_provider();
+    let mut secret = [0; 32];
+    provider.secure_random.fill(&mut secret)
+        .map_err(|_| anyhow::anyhow!("QUIC random generation failed"))?;
+    let tls_server = rustls::ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth()
         .with_single_cert(vec![cert_der], key_der)?;
@@ -316,10 +359,16 @@ where
     server_config.transport_config(make_transport()?);
 
     let rt = build_runtime()?;
-    let endpoint = rt.block_on(async { Endpoint::server(server_config, unspecified_addr(advertised_ip)) })?;
+    let endpoint = rt.block_on(async {
+        Endpoint::server(server_config, SocketAddr::new(advertised_ip, 0))
+    })?;
     let port = endpoint.local_addr()?.port();
 
-    writeln!(ctrl_out, "QUIC1 {advertised_ip} {port} {fingerprint}")?;
+    writeln!(
+        ctrl_out,
+        "QUIC2 {advertised_ip} {port} {fingerprint} {}",
+        hex::encode(secret)
+    )?;
     ctrl_out.flush()?;
 
     // Watch SSH stdin for FALLBACK or early disconnect.
@@ -344,19 +393,15 @@ where
         }
     });
 
-    let conn = rt.block_on(async {
+    let viewer = rt.block_on(async {
+        let auth = authenticated_viewer(&endpoint, secret);
         tokio::select! {
-            incoming = tokio::time::timeout(timeout, endpoint.accept()) => {
-                match incoming {
-                    Ok(Some(inc)) => inc.await.ok(),
-                    _ => None,
-                }
-            }
+            viewer = tokio::time::timeout(timeout, auth) => viewer.ok().flatten(),
             _ = ssh_rx.recv() => None,
         }
     });
 
-    let Some(conn) = conn else {
+    let Some((conn, mut ctrl_send, ctrl_recv)) = viewer else {
         drop(endpoint);
         return Ok(ServeOutcome::Fallback(socket));
     };
@@ -367,10 +412,6 @@ where
         let (unix_read, unix_write) = unix.into_split();
         let unix_write = Arc::new(AsyncMutex::new(unix_write));
 
-        let (mut ctrl_send, mut ctrl_recv) = conn.accept_bi().await?;
-        let mut hello = [0u8; 1];
-        ctrl_recv.read_exact(&mut hello).await?;
-        ensure!(hello == *b"Q", "Unexpected QUIC control handshake");
         let _ = ctrl_send.set_priority(10);
 
         let mut video_send = conn.open_uni().await?;
@@ -509,7 +550,7 @@ fn read_line_unbuffered(sock: &mut StdUnixStream) -> io::Result<String> {
     String::from_utf8(bytes).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "non-UTF8"))
 }
 
-/// Linux viewer side: read the `QUIC1` bootstrap line from `ssh_sock`, connect
+/// Linux viewer side: read the `QUIC2` bootstrap line from `ssh_sock`, connect
 /// directly over QUIC with exact SHA-256 certificate pinning, and return a
 /// local `UnixStream` speaking standard FROST2 to `view()`.
 #[cfg(any(target_os = "linux", test))]
@@ -522,7 +563,7 @@ pub fn connect(mut ssh_sock: StdUnixStream) -> Result<ConnectOutcome> {
     if line.trim_end_matches(['\r', '\n']) == "QUIC_UNAVAILABLE" {
         return Ok(ConnectOutcome::Fallback(ssh_sock));
     }
-    let Some((addr, fingerprint)) = parse_bootstrap(&line) else {
+    let Some((addr, fingerprint, secret)) = parse_bootstrap(&line) else {
         return Ok(ConnectOutcome::NonQuic(line, ssh_sock));
     };
 
@@ -571,7 +612,7 @@ pub fn connect(mut ssh_sock: StdUnixStream) -> Result<ConnectOutcome> {
         .name("quic-client".into())
         .spawn(move || {
             let _keep_ssh_alive = ssh_sock;
-            let _ = rt.block_on(run_client_bridge(endpoint, conn, bridge_sock));
+            let _ = rt.block_on(run_client_bridge(endpoint, conn, bridge_sock, secret));
         })?;
 
     Ok(ConnectOutcome::Quic(viewer_sock))
@@ -582,6 +623,7 @@ async fn run_client_bridge(
     endpoint: Endpoint,
     conn: quinn::Connection,
     bridge_sock: StdUnixStream,
+    secret: [u8; 32],
 ) -> Result<()> {
     let unix = TokioUnixStream::from_std(bridge_sock)?;
     let (unix_read, unix_write) = unix.into_split();
@@ -589,8 +631,8 @@ async fn run_client_bridge(
 
     let (mut ctrl_send, mut ctrl_recv) = conn.open_bi().await?;
     let _ = ctrl_send.set_priority(10);
-    // QUIC open_bi() is lazy; write 1 byte so accept_bi() wakes immediately.
-    ctrl_send.write_all(b"Q").await?;
+    // Send the SSH secret only after the pinned TLS handshake has succeeded.
+    ctrl_send.write_all(&secret).await?;
 
     let mut xfer_send = conn.open_uni().await?;
     let _ = xfer_send.set_priority(-10);
@@ -745,16 +787,61 @@ mod tests {
     #[test]
     fn parse_bootstrap_validation() {
         let fp = "a".repeat(64);
-        let line = format!("QUIC1 127.0.0.1 45678 {fp}\n");
-        let (addr, parsed_fp) = parse_bootstrap(&line).unwrap();
+        let line = format!("QUIC2 127.0.0.1 45678 {fp} {fp}\n");
+        let (addr, parsed_fp, secret) = parse_bootstrap(&line).unwrap();
         assert_eq!(
             addr,
             SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 45678)
         );
         assert_eq!(parsed_fp, fp);
-        assert!(parse_bootstrap("QUIC1 0.0.0.0 45678 aaaa\n").is_none());
+        assert_eq!(secret, [0xaa; 32]);
+        assert!(parse_bootstrap(&format!("QUIC1 127.0.0.1 45678 {fp}\n")).is_none());
+        assert!(parse_bootstrap(&format!("QUIC2 127.0.0.1 45678 {fp}\n")).is_none());
+        for bad in ["ab", &"z".repeat(64), &"a".repeat(66), &format!("{fp} extra")] {
+            assert!(parse_bootstrap(&format!("QUIC2 127.0.0.1 45678 {fp} {bad}\n")).is_none());
+        }
+        assert!(parse_bootstrap(&format!("QUIC2 0.0.0.0 45678 {fp} {fp}\n")).is_none());
         assert!(parse_bootstrap("FAIL2 locked Wake and unlock the Mac\n").is_none());
-        assert!(parse_bootstrap(&format!("QUIC1 127.0.0.1 0 {fp}\n")).is_none());
+        assert!(parse_bootstrap(&format!("QUIC2 127.0.0.1 0 {fp} {fp}\n")).is_none());
+    }
+
+    #[test]
+    fn wrong_secret_cannot_read_worker_or_claim_session() -> Result<()> {
+        let (mut worker, bridge) = StdUnixStream::pair()?;
+        let (ssh, mut client) = StdUnixStream::pair()?;
+        let output = ssh.try_clone()?;
+        let server = std::thread::spawn(move || {
+            serve_with_io(bridge, Ipv4Addr::LOCALHOST.into(), ssh, output, Duration::from_secs(5))
+        });
+        let bootstrap = read_line_unbuffered(&mut client)?;
+        let (addr, pin, mut wrong) = parse_bootstrap(&bootstrap).unwrap();
+        wrong[31] ^= 1;
+        const GREETING: &[u8] = b"FROST2 1280 800 1 640 400 0\n";
+        worker.write_all(GREETING)?;
+
+        // Give both local clients the correct server pin, but only one the SSH secret.
+        let connect_with = |line: &str| -> Result<StdUnixStream> {
+            let (mut out, input) = StdUnixStream::pair()?;
+            out.write_all(line.as_bytes())?;
+            let ConnectOutcome::Quic(sock) = connect(input)? else {
+                bail!("expected a pinned TLS connection");
+            };
+            sock.set_read_timeout(Some(Duration::from_secs(2)))?;
+            Ok(sock)
+        };
+        let mut rejected = connect_with(&format!(
+            "QUIC2 {} {} {pin} {}\n", addr.ip(), addr.port(), hex::encode(wrong)
+        ))?;
+        assert_eq!(rejected.read(&mut [0; 1])?, 0);
+        let mut accepted = connect_with(&bootstrap)?;
+        let mut received = [0; GREETING.len()];
+        accepted.read_exact(&mut received)?;
+        assert_eq!(&received, GREETING);
+        drop(accepted);
+        drop(worker);
+        drop(client);
+        assert!(matches!(server.join().unwrap()?, ServeOutcome::Done));
+        Ok(())
     }
 
     #[test]

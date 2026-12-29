@@ -96,8 +96,15 @@ fn bridge(args: &[String]) -> Result<()> {
     if service::handles(args) {
         return service::bridge(args);
     }
-    let use_quic = args.first().is_some_and(|a| a == "quic");
-    let stream_args = if use_quic { &args[1..] } else { args };
+    // Legacy viewers understand SSH fallback but cannot authenticate to QUIC.
+    let stream_args = match args {
+        [transport, rest @ ..] if transport == "quic2" => rest,
+        [transport, rest @ ..] if transport == "quic" => {
+            println!("QUIC_UNAVAILABLE");
+            rest
+        }
+        _ => args,
+    };
     ensure!(
         matches!(stream_args,[version, access, _, ..] if version == "wire2" && matches!(access.as_str(),"control"|"view")),
         "Update the viewer to use FROST2"
@@ -133,7 +140,7 @@ fn bridge(args: &[String]) -> Result<()> {
     drop(server);
     drop(directory);
     socket.set_nonblocking(false)?;
-    if use_quic {
+    if args.first().is_some_and(|a| a == "quic2") {
         match crate::quic::serve(socket)? {
             crate::quic::ServeOutcome::Done => return Ok(()),
             crate::quic::ServeOutcome::Fallback(s) => socket = s,

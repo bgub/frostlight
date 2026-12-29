@@ -172,7 +172,7 @@ impl Machine {
         } else {
             client::path(
                 self,
-                request.starts_with("wire2 ") || request.starts_with("quic wire2 "),
+                request.starts_with("wire2 ") || request.starts_with("quic2 wire2 "),
             )
         };
         let mut ssh = transport(&self.host, path.as_deref(), false);

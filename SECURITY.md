@@ -23,13 +23,19 @@ much more access than the window on screen suggests.
 
 ## Trust boundaries
 
-- **SSH.** Viewer traffic and queries run over OpenSSH. The client checks
+- **SSH.** OpenSSH authenticates both ends, carries queries and starts each stream. The client checks
   destinations and request words, uses batch mode and strict host-key
   checking, and disables agent, X11 and configured port forwarding.
   SSH configuration, proxy commands, executable search paths and the
   remote shell are still trusted. Never expose the bridge or its binary
   protocol through an unauthenticated listener. The peer supplies media,
   clipboard data, icons and other input to local parsers and native codecs.
+- **QUIC.** Each Mac listener binds to the local address used by SSH.
+  SSH delivers a fresh certificate fingerprint and a random 32-byte secret.
+  The viewer checks the certificate before sending the secret over TLS.
+  The Mac verifies the secret before forwarding media, clipboard or input.
+  If UDP is unavailable, the stream uses SSH. Update both machines together.
+  For SSH-only streaming, set `FROSTLIGHT_TRANSPORT=ssh` on Linux.
 - **Local processes.** The Linux manager, Mac query and stream bridges, and
   optional remote-unlock pointer relay (`$XDG_RUNTIME_DIR/frostlight/unlock-<id>.sock`)
   use Unix sockets with private directories and same-user peer checks. The Linux

@@ -23,7 +23,7 @@ class Connections(unittest.TestCase):
 
     def streams(self):
         return [e for e in self.lab.events("ssh")
-                if e["request"].startswith(("quic wire2 ", "wire2 "))]
+                if e["request"].startswith(("quic2 wire2 ", "wire2 "))]
 
     def test_decoder_probe_without_session(self):
         result = subprocess.run([self.lab.exe, "--test"], env={}, capture_output=True,
@@ -61,9 +61,9 @@ class Connections(unittest.TestCase):
         lab.launch()
         first, retry = self.streams()
         self.assertEqual(first["path"], master["path"])
-        self.assertEqual(first["request"], f"quic wire2 view mirror {BUNDLE} 20")
+        self.assertEqual(first["request"], f"quic2 wire2 view mirror {BUNDLE} 20")
         self.assertEqual(retry["path"], "none")
-        self.assertEqual(retry["request"], "quic wire2 view window 42 7 20")
+        self.assertEqual(retry["request"], "quic2 wire2 view window 42 7 20")
         for call in lab.events("ssh"):
             for option in ("BatchMode=yes", "StrictHostKeyChecking=yes",
                            "ForwardAgent=no", "ClearAllForwardings=yes"):
@@ -136,7 +136,7 @@ class Connections(unittest.TestCase):
         self.assertIn(" mirror ", initial["request"])
         self.assertEqual(len(retries), 3)
         for retry in retries:
-            self.assertEqual(retry["request"], "quic wire2 control window 42 7 20")
+            self.assertEqual(retry["request"], "quic2 wire2 control window 42 7 20")
             self.assertEqual(retry["path"], "none")
 
     def test_per_machine_routing(self):
@@ -292,7 +292,7 @@ class Connections(unittest.TestCase):
             self.assertEqual(result.stderr.count("First frame presented"), 2)
             initial, retry = self.streams()
             self.assertIn(" mirror ", initial["request"])
-            self.assertEqual(retry["request"], "quic wire2 view window 42 7 20")
+            self.assertEqual(retry["request"], "quic2 wire2 view window 42 7 20")
 
     @unittest.skipUnless(os.environ.get("FROSTLIGHT_TEST_WESTON") == "1", "requires Weston")
     def test_headless_wayland(self):
