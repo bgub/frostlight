@@ -178,6 +178,11 @@ pub struct Display {
     keyboard: Layer<Keyboard>,
     blocked: Layer<BlockedBanner>,
     grab_error: std::cell::Cell<Option<(std::time::Instant, &'static str)>>,
+    // This window's shortcut capture choice; reconnects reuse the Display.
+    pub capture_choice: std::cell::Cell<Option<bool>>,
+    grabbed: std::cell::Cell<bool>,
+    #[cfg(test)]
+    pub reject_grab: std::cell::Cell<bool>,
     notice: Layer<&'static str>,
     cursor: *mut SDL_Cursor,
     pub changes: u32,
@@ -263,6 +268,10 @@ impl Display {
                 blocked: Layer::new(),
                 notice: Layer::new(),
                 grab_error: Default::default(),
+                capture_choice: Default::default(),
+                grabbed: Default::default(),
+                #[cfg(test)]
+                reject_grab: Default::default(),
                 cursor: null_mut(),
                 changes: 0,
                 geometry,
@@ -385,8 +394,16 @@ impl Display {
     pub fn full(&self) -> bool {
         unsafe { SDL_GetWindowFlags(self.window).0 & SDL_WINDOW_FULLSCREEN.0 != 0 }
     }
+    pub fn grabbed(&self) -> bool {
+        self.grabbed.get()
+    }
     pub fn keyboard_grab(&self, capture: bool) {
-        if unsafe { SDL_SetWindowKeyboardGrab(self.window, capture) } {
+        #[cfg(test)]
+        let rejected = self.reject_grab.get();
+        #[cfg(not(test))]
+        let rejected = false;
+        if !rejected && unsafe { SDL_SetWindowKeyboardGrab(self.window, capture) } {
+            self.grabbed.set(capture);
             self.grab_error.set(None);
         } else {
             eprintln!("Could not change shortcut capture: {}", error());

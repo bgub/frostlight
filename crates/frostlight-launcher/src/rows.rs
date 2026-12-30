@@ -258,7 +258,7 @@ fn settings_rows(settings: &Settings) -> Vec<Row> {
         setting(
             "Capture app shortcuts",
             toggle(settings.capture_shortcuts),
-            "Ask the compositor to forward shortcuts in windowed mirrors. Ctrl+Shift+Esc disconnects.",
+            "Start windowed app mirrors with capture on. Toggle with Focus on Mac; Ctrl+Shift+Esc disconnects.",
             |s| s.capture_shortcuts = !s.capture_shortcuts,
         ),
         setting(

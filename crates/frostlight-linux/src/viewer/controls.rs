@@ -206,7 +206,8 @@ pub struct Controls {
     shortcut: Option<SDL_Keycode>,
     held_modifiers: SDL_Keymod,
     omarchy: bool,
-    capture: bool,
+    initial_capture: bool,
+    // Last requested grab, so a rejected request is not repeated every frame.
     grab: Option<bool>,
     unlock_pointer: Option<UnlockPointer>,
 }
@@ -310,6 +311,8 @@ impl Controls {
                 muted,
                 keyboard: options.machine.settings.keyboard,
                 full: false,
+                toggle: allowed && !options.bench,
+                capture: false,
                 hover: None,
             },
             keyboard: Keyboard {
@@ -327,7 +330,7 @@ impl Controls {
             shortcut: None,
             held_modifiers: SDL_KMOD_NONE,
             omarchy: options.machine.settings.omarchy_shortcuts,
-            capture: options.target.window().is_some()
+            initial_capture: options.target.window().is_some()
                 && options.machine.settings.capture_shortcuts,
             grab: None,
             unlock_pointer: UnlockPointer::new(options, allowed),
@@ -395,7 +398,12 @@ impl Controls {
         // Wayland confirms fullscreen asynchronously. Compositor shortcuts
         // can also change it independently of our fullscreen button.
         let full = d.full();
-        let grab = self.allowed && !self.bench && (self.capture || full);
+        let capture = self.windowed_capture(d);
+        let grab = self.allowed && !self.bench && (capture || full);
+        // Entering or leaving fullscreen retries a previously rejected request once.
+        if full != self.bar.full && d.grabbed() != grab {
+            self.grab = None;
+        }
         if self.grab != Some(grab) {
             d.keyboard_grab(grab);
             self.grab = Some(grab);
@@ -403,7 +411,15 @@ impl Controls {
         }
         change.repaint |= self.bar.full != full || d.expire_grab_notice();
         self.bar.full = full;
+        change.repaint |= self.bar.capture != d.grabbed();
+        self.bar.capture = d.grabbed();
         Ok(change)
+    }
+    fn windowed_capture(&self, d: &Display) -> bool {
+        d.capture_choice.get().unwrap_or_else(|| {
+            d.capture_choice.set(Some(self.initial_capture));
+            self.initial_capture
+        })
     }
     fn pointer(&self, d: &Display, tx: &Sender, x: f32, y: f32, drag: bool) -> Result<bool> {
         let Some((x, y)) = d.pointer(x, y, drag) else {
@@ -677,7 +693,22 @@ impl Controls {
                 self.bar.hover = None;
                 change.repaint = true;
             }
-            Some(Refocus) => self.send(tx, Command::Focus)?,
+            Some(Refocus) if self.allowed && !self.bench => {
+                // Fullscreen keeps capture on and preserves the windowed choice.
+                let raise = if d.full() {
+                    true
+                } else {
+                    // Toggle from the visible state so the user can retry a rejected request.
+                    let enable = !d.grabbed();
+                    d.capture_choice.set(Some(enable));
+                    enable
+                };
+                // Apply the explicit action even if the same request was rejected before.
+                self.grab = None;
+                if raise && self.bar.app {
+                    self.send(tx, Command::Focus)?;
+                }
+            }
             Some(Mute) => change.repaint = true,
             _ => {}
         }
@@ -717,6 +748,207 @@ mod tests {
             };
             c.handle(d, tx, e).unwrap();
         }
+    }
+
+    #[test]
+    fn focus_toggle_uses_launcher_default_for_interactive_streams() {
+        use super::super::{apps::Window, options::Target};
+        for enabled in [false, true] {
+            for app in [false, true] {
+                let mut o = Options::default();
+                o.machine.settings.capture_shortcuts = enabled;
+                if app {
+                    o.target = Target::Window(Window {
+                        id: 1,
+                        pid: 1,
+                        app: String::new(),
+                        title: String::new(),
+                        bundle: String::new(),
+                        icon: vec![],
+                    });
+                }
+                let c = Controls::new(true, &o, false);
+                assert!(c.bar.toggle && !c.bar.capture);
+                assert_eq!(c.initial_capture, app && enabled);
+                assert!(!Controls::new(false, &o, false).bar.toggle);
+                o.bench = true;
+                assert!(!Controls::new(true, &o, false).bar.toggle);
+            }
+        }
+    }
+
+    fn check_focus_toggle(expect: &mut impl FnMut(&str) -> Result<()>, tx: &Sender) -> Result<()> {
+        let mut app = Options::default();
+        app.target = super::super::options::Target::Window(super::super::apps::Window {
+            id: 1,
+            pid: 1,
+            app: String::new(),
+            title: String::new(),
+            bundle: String::new(),
+            icon: vec![],
+        });
+        let d = Display::new(Size(2880, 1864), true, true, false, false, None)?;
+        let focus = |c: &mut Controls| {
+            c.bar.expanded = true;
+            let size = d.window_size();
+            let x = (size.0 - 36) as f32;
+            let y = size.1 as f32 / 2. - 95.;
+            assert_eq!(c.bar.hit(size, x as f64, y as f64), Some(Refocus));
+            click(c, &d, tx, x, y, x);
+        };
+        let state = |c: &Controls, on: bool| {
+            assert_eq!(c.bar.capture, on);
+            assert_eq!(d.grabbed(), on);
+        };
+        let mut c = Controls::new(true, &app, false);
+        c.dispatch(&d, tx, None)?;
+        state(&c, false);
+
+        // Enabling raises the app; disabling only releases capture.
+        focus(&mut c);
+        expect("I 1 F")?;
+        assert!(c.dispatch(&d, tx, None)?.repaint);
+        state(&c, true);
+        let other = Display::new(Size(2880, 1864), true, true, false, false, None)?;
+        let mut separate = Controls::new(true, &app, false);
+        separate.dispatch(&other, tx, None)?;
+        assert!(!separate.bar.capture);
+        drop(other);
+
+        // A reconnect releases the grab. A rejected restoration keeps the preference.
+        d.keyboard_grab(false);
+        d.reject_grab.set(true);
+        let mut rejected = Controls::new(true, &app, false);
+        rejected.dispatch(&d, tx, None)?;
+        state(&rejected, false);
+        assert_eq!(d.capture_choice.get(), Some(true));
+        d.reject_grab.set(false);
+        let mut c = Controls::new(true, &app, false);
+        c.dispatch(&d, tx, None)?;
+        state(&c, true);
+
+        focus(&mut c);
+        expect("")?;
+        c.dispatch(&d, tx, None)?;
+        state(&c, false);
+
+        // Reconnecting keeps an explicit off choice even when the default is on.
+        app.machine.settings.capture_shortcuts = true;
+        d.keyboard_grab(false);
+        let mut c = Controls::new(true, &app, false);
+        c.dispatch(&d, tx, None)?;
+        state(&c, false);
+
+        // Fullscreen captures regardless of the windowed choice.
+        for windowed in [false, true] {
+            if windowed {
+                focus(&mut c);
+                expect("I 1 F")?;
+                c.dispatch(&d, tx, None)?;
+            }
+            state(&c, windowed);
+            d.toggle()?;
+            c.dispatch(&d, tx, None)?;
+            assert!(c.bar.full);
+            state(&c, true);
+            focus(&mut c);
+            expect("I 1 F")?;
+            d.toggle()?;
+            c.dispatch(&d, tx, None)?;
+            assert!(!c.bar.full);
+            state(&c, windowed);
+        }
+
+        // A rejected click leaves the displayed state unchanged and can be retried.
+        focus(&mut c);
+        expect("")?;
+        c.dispatch(&d, tx, None)?;
+        state(&c, false);
+        d.reject_grab.set(true);
+        focus(&mut c);
+        expect("I 1 F")?;
+        c.dispatch(&d, tx, None)?;
+        state(&c, false);
+        d.reject_grab.set(false);
+        focus(&mut c);
+        expect("I 1 F")?;
+        c.dispatch(&d, tx, None)?;
+        state(&c, true);
+
+        // Entering fullscreen retries capture even if the windowed request failed.
+        focus(&mut c);
+        expect("")?;
+        c.dispatch(&d, tx, None)?;
+        state(&c, false);
+        d.reject_grab.set(true);
+        focus(&mut c);
+        expect("I 1 F")?;
+        c.dispatch(&d, tx, None)?;
+        state(&c, false);
+        d.reject_grab.set(false);
+        d.toggle()?;
+        c.dispatch(&d, tx, None)?;
+        assert!(c.bar.full);
+        state(&c, true);
+        d.toggle()?;
+        c.dispatch(&d, tx, None)?;
+        state(&c, true);
+
+        // Desktop streams toggle capture without sending a focus command.
+        let d2 = Display::new(Size(2880, 1864), true, true, false, false, None)?;
+        let desktop = Options::default();
+        let mut c = Controls::new(true, &desktop, false);
+        c.dispatch(&d2, tx, None)?;
+        let click_desktop = |c: &mut Controls| {
+            let size = d2.window_size();
+            let x = (size.0 - 36) as f32;
+            let y = size.1 as f32 / 2. - 95.;
+            click(c, &d2, tx, x, y, x);
+        };
+        click_desktop(&mut c);
+        expect("")?;
+        c.dispatch(&d2, tx, None)?;
+        assert!(c.bar.capture && d2.grabbed());
+
+        // Failed release preserves the windowed choice for the next automatic transition.
+        d2.reject_grab.set(true);
+        click_desktop(&mut c);
+        c.dispatch(&d2, tx, None)?;
+        assert!(c.bar.capture && d2.grabbed());
+        assert_eq!(d2.capture_choice.get(), Some(false));
+        d2.reject_grab.set(false);
+        click_desktop(&mut c);
+        c.dispatch(&d2, tx, None)?;
+        assert!(!c.bar.capture && !d2.grabbed());
+
+        // A rejected fullscreen request can be retried from the toolbar.
+        d2.reject_grab.set(true);
+        d2.toggle()?;
+        c.dispatch(&d2, tx, None)?;
+        assert!(c.bar.full && !c.bar.capture);
+        d2.reject_grab.set(false);
+        click_desktop(&mut c);
+        expect("")?;
+        c.dispatch(&d2, tx, None)?;
+        assert!(c.bar.capture && d2.grabbed());
+        d2.reject_grab.set(true);
+        d2.toggle()?;
+        c.dispatch(&d2, tx, None)?;
+        assert!(!c.bar.full && c.bar.capture);
+        assert_eq!(d2.capture_choice.get(), Some(false));
+        d2.reject_grab.set(false);
+
+        // View-only streams neither show the toggle nor capture shortcuts.
+        let mut view_only = Controls::new(false, &app, false);
+        view_only.dispatch(&d2, tx, None)?;
+        assert!(!view_only.bar.toggle && !view_only.bar.capture && !d2.grabbed());
+
+        // A new window uses the saved launcher default.
+        let fresh = Display::new(Size(2880, 1864), true, true, false, false, None)?;
+        let mut initial = Controls::new(true, &app, false);
+        initial.dispatch(&fresh, tx, None)?;
+        assert!(initial.bar.capture && fresh.grabbed());
+        Ok(())
     }
 
     #[test]
@@ -965,7 +1197,7 @@ mod tests {
         let ty = "I 1 K 17 1 0 0\nI 1 K 17 0 0 0\nI 1 K 16 1 0 0\nI 1 K 16 0 0 0\n";
         expect(ty)?;
         assert!(!c.keyboard.open);
-        click(&mut c, &d, &tx, 1164., mid, 1164.);
+        click(&mut c, &d, &tx, 1164., mid + 19., 1164.);
         assert!(c.keyboard.open);
         click(&mut c, &d, &tx, 525., 172., 525.);
         click(&mut c, &d, &tx, 575., 172., 575.);
@@ -982,7 +1214,7 @@ mod tests {
         assert!(c.keyboard.bottom);
         click(&mut c, &d, &tx, 955., h as f32 - 305., 955.);
         assert!(!c.keyboard.open);
-        click(&mut c, &d, &tx, 1164., mid + 38., 1164.);
+        click(&mut c, &d, &tx, 1164., mid + 57., 1164.);
         assert!(!c.bar.expanded);
         d.present(Some((c.bar, c.keyboard, c.blocked)))?;
         click(&mut c, &d, &tx, 1190., mid, 1190.);
@@ -1003,7 +1235,8 @@ mod tests {
         assert!(c.blocked.is_none());
         expect("")?;
         assert!(d.pointer(600., mid, false).is_some());
-        c.capture = false;
+        check_focus_toggle(&mut expect, &tx)?;
+        d.capture_choice.set(Some(false));
         d.toggle()?;
         c.dispatch(&d, &tx, None)?;
         assert!(c.bar.full && c.grab == Some(true));
