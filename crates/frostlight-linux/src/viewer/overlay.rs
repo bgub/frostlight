@@ -113,6 +113,8 @@ pub struct Bar {
     pub muted: bool,
     pub keyboard: bool,
     pub full: bool,
+    pub toggle: bool,
+    pub capture: bool,
     pub hover: Option<Action>,
 }
 const ROW: f64 = 38.;
@@ -131,7 +133,7 @@ impl Bar {
         )
     }
     fn actions(&self) -> &'static [Action] {
-        if self.app { ACTIONS } else { &ACTIONS[1..] }
+        if self.toggle { ACTIONS } else { &ACTIONS[1..] }
     }
     fn half_height(&self) -> f64 {
         self.actions().len() as f64 * ROW / 2. + PADDING
@@ -153,7 +155,15 @@ impl Bar {
 
     fn tooltip(&self, action: Action) -> (&'static str, &'static str) {
         match action {
-            Refocus => ("Focus on Mac", ""),
+            Refocus => (
+                "Focus on Mac",
+                match (self.full, self.capture) {
+                    (true, true) => "On in fullscreen",
+                    (true, false) => "Off · click to retry",
+                    (_, true) => "On · click for off",
+                    (_, false) => "Off · click for on",
+                },
+            ),
             Fullscreen => (
                 if self.full {
                     "Exit fullscreen"
@@ -313,6 +323,12 @@ pub fn toolbar(bar: Bar) -> Result<ImageSurface> {
         if bar.hover == Some(action) && action != Fold {
             tooltip(&c, bar, action)?;
         }
+        if action == Refocus && bar.capture {
+            c.new_path();
+            c.arc(0., 0., 17., 0., 2. * PI);
+            c.set_source_rgb(0.16, 0.42, 0.80);
+            c.fill()?;
+        }
         icon(&c, bar, action)?;
         c.restore()?;
         c.translate(0., ROW);
@@ -409,7 +425,9 @@ fn icon(c: &Context, bar: Bar, action: Action) -> Result<()> {
             c.stroke()?;
         }
         Fold => {
-            if bar.hover == Some(Fold) {
+            if bar.capture && !bar.expanded {
+                c.set_source_rgb(0.45, 0.78, 1.)
+            } else if bar.hover == Some(Fold) {
                 c.set_source_rgb(1., 1., 1.)
             } else {
                 c.set_source_rgb(0.74, 0.79, 0.88)
@@ -434,6 +452,8 @@ fn toolbar_rows() {
             muted: false,
             keyboard: false,
             full: false,
+            toggle: app,
+            capture: false,
             hover: None,
         };
         let top = if app { 281 } else { 300 };
@@ -446,6 +466,37 @@ fn toolbar_rows() {
                 None
             };
             assert_eq!(bar.hit(size, 1164., y as f64), expected);
+        }
+    }
+}
+
+#[test]
+fn focus_toggle_renders_its_state() {
+    let pixels = |bar: Bar| {
+        let mut s = toolbar(bar).unwrap();
+        s.data().unwrap().to_vec()
+    };
+    for app in [false, true] {
+        for expanded in [false, true] {
+            let off = Bar {
+                app,
+                expanded,
+                muted: false,
+                keyboard: false,
+                full: false,
+                toggle: true,
+                capture: false,
+                hover: None,
+            };
+            let on = Bar {
+                capture: true,
+                ..off
+            };
+            assert_ne!(pixels(off), pixels(on));
+            assert_eq!(off.tooltip(Refocus), ("Focus on Mac", "Off · click for on"));
+            assert_eq!(on.tooltip(Refocus), ("Focus on Mac", "On · click for off"));
+            let full = Bar { full: true, ..on };
+            assert_eq!(full.tooltip(Refocus).1, "On in fullscreen");
         }
     }
 }

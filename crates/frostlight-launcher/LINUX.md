@@ -65,8 +65,17 @@ Neither backend reopens the app on a `CHOOSE` request.
   saves this choice per Mac. Existing and imported settings keep explicit
   values, with Standard for a missing field. Choose Omarchy manually on
   older installations that use these remaps.
-- **Capture app shortcuts** asks SDL to capture shortcuts in windowed, interactive
-  mirrors. It starts off. Fullscreen keeps its existing capture request.
+- **Focus on Mac**, the first button in the viewer toolbar, toggles shortcut
+  capture for that viewer window. It is available in interactive app and desktop
+  streams, but not in view-only streams. When enabled, the button is blue and
+  the folded toolbar tab is tinted. Enabling it for an app window, or clicking
+  it in fullscreen, also brings that window forward on the Mac. The recovery
+  banner's **Bring forward** action only brings the Mac window forward.
+- **Capture app shortcuts** sets the initial state for new windowed app mirrors
+  and starts off. Windowed desktop streams start with capture off. Fullscreen
+  always requests capture; leaving fullscreen restores the window's earlier
+  choice. Changes apply only to that viewer window and persist across its
+  reconnects. The toolbar change does not modify saved settings.
   Ctrl+Shift+Esc or Ctrl+Shift+F12 disconnects. A rejected request shows a
   five-second notice. Compositors can reserve individual shortcuts after success.
 - The installer writes a hidden `frostlight-launcher.desktop` for the palette's
