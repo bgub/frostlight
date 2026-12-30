@@ -55,70 +55,51 @@ int main(void) {
     assert(companionIsPopupLayer(kCGPopUpMenuWindowLevel));
     assert(!companionIsPopupLayer(kCGFloatingWindowLevel));
 
-    // Layer-0 provenance transient admission: strict causality and overlap.
-    assert(companionIsProvenanceTransient(true, true, 100.10, 100.00, 0.0, 100.20));
-    assert(companionIsProvenanceTransient(true, true, 102.05, 100.00, 102.00, 102.15));
-    assert(!companionIsProvenanceTransient(false, true, 100.10, 100.00, 0.0, 100.20));
-    assert(!companionIsProvenanceTransient(true, false, 100.10, 100.00, 0.0, 100.20));
-    // Pre-existing window (appearedAt == 0) or appeared before remote input.
-    assert(!companionIsProvenanceTransient(true, true, 0.0, 100.00, 0.0, 100.20));
-    assert(!companionIsProvenanceTransient(true, true, 99.95, 100.00, 100.05, 100.20));
-    // Too late after input or stale appearance.
-    assert(!companionIsProvenanceTransient(true, true, 101.60, 100.00, 0.0, 101.70));
-    assert(!companionIsProvenanceTransient(true, true, 100.10, 100.00, 0.0, 102.50));
-
-    // Unified companion classification policy.
+    // Inline companion classification policy.
     CGRect parent = CGRectMake(38, 48, 1425, 889);
     CGRect preview = CGRectMake(171, 66, 1579, 1089);
-    CGRect offside = CGRectMake(1600, 48, 300, 300);
-    CompanionCandidate base = {
-        .wid = 2580,
-        .layer = kCGFloatingWindowLevel,
-        .rect = preview,
-    };
-    // Floating QuickLook preview spawns a floating window once, then is ignored.
-    assert(classifyCompanion(base, parent, 527, 0, 2580, 0, true, 0, 0, 100.0) ==
-           CompanionSpawnFloat);
-    CompanionCandidate spawned = base;
-    spawned.alreadySpawned = true;
-    assert(classifyCompanion(spawned, parent, 527, 0, 2580, 0, true, 0, 0, 100.0) ==
-           CompanionIgnore);
-    // Unrelated focused layer-0 sibling must not trigger floating spawn from `selected`.
-    assert(classifyCompanion(base, parent, 527, 0, 999, 0, false, 0, 0, 100.0) == CompanionIgnore);
-    // Non-overlapping floating panel is ignored.
-    CompanionCandidate farFloat = base;
-    farFloat.rect = offside;
-    assert(classifyCompanion(farFloat, parent, 527, 0, 527, 0, true, 0, 0, 100.0) == CompanionIgnore);
-    // Floating child mirror itself does not spawn recursive child windows, only popups.
-    assert(classifyCompanion(base, parent, 527, kCGFloatingWindowLevel, 527, 0, true, 0, 0, 100.0) ==
-           CompanionIgnore);
-    // Provenance layer-0 child spawns tiled; pre-existing layer-0 sibling is ignored.
-    CompanionCandidate child0 = {
-        .wid = 3000,
-        .layer = kCGNormalWindowLevel,
-        .rect = preview,
-        .appearedAt = 100.10,
-    };
-    assert(classifyCompanion(child0, parent, 527, 0, 3000, 0, true, 100.0, 0, 100.20) ==
-           CompanionSpawnTile);
-    child0.appearedAt = 0.0;
-    assert(classifyCompanion(child0, parent, 527, 0, 3000, 0, true, 100.0, 0, 100.20) ==
-           CompanionIgnore);
+    // Detached windows are never composited inline.
+    CompanionCandidate base = {.wid = 2580, .layer = kCGFloatingWindowLevel, .rect = preview};
+    assert(classifyCompanion(base, parent, 527, 527, 0) == CompanionIgnore);
+    base.layer = kCGNormalWindowLevel;
+    assert(classifyCompanion(base, parent, 527, 527, 0) == CompanionIgnore);
     // Modal dialog composites inline, and popups inside the modal also composite.
     CompanionCandidate dlg = {
         .wid = 400,
         .layer = kCGModalPanelWindowLevel,
         .rect = preview,
     };
-    assert(classifyCompanion(dlg, parent, 527, 0, 400, 400, true, 0, 0, 100.0) ==
+    assert(classifyCompanion(dlg, parent, 527, 400, 400) ==
            CompanionComposite);
     CompanionCandidate menu = {
         .wid = 500,
         .layer = kCGPopUpMenuWindowLevel,
         .rect = CGRectMake(500, 500, 200, 200),
     };
-    assert(classifyCompanion(menu, parent, 527, 0, 400, 400, true, 0, 0, 100.0) ==
+    assert(classifyCompanion(menu, parent, 527, 400, 400) ==
            CompanionComposite);
     menu.unshareable = true;
-    assert(classifyCompanion(menu, parent, 527, 0, 400, 400, true, 0, 0, 100.0) == CompanionIgnore);
+    assert(classifyCompanion(menu, parent, 527, 400, 400) == CompanionIgnore);
+
+    // A new document opens on the main display while the streamed window sits
+    // on its own display. The policy has no input for either, nor for time,
+    // stacking or focus.
+    SpawnCandidate doc = {.mirrorNormal = true, .exposed = true, .layer = LayerNormal};
+    assert(spawnPending(doc) && spawnKind(doc) == SpawnTile);
+    SpawnCandidate panel = doc;
+    panel.layer = LayerFloating;
+    assert(spawnKind(panel) == SpawnFloat);
+
+    SpawnCandidate unlisted = doc;
+    unlisted.exposed = false; // not yet listed: stays pending
+    assert(spawnPending(unlisted) && spawnKind(unlisted) == SpawnNone);
+    SpawnCandidate no[6] = {doc, doc, doc, doc, doc, doc};
+    no[0].mirrorNormal = false;
+    no[1].preexisting = true;
+    no[2].handled = true;
+    no[3].attached = true;
+    no[4].dialog = true;
+    no[5].layer = LayerOther;
+    for (int i = 0; i < 6; ++i)
+        assert(!spawnPending(no[i]) && spawnKind(no[i]) == SpawnNone);
 }
