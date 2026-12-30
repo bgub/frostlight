@@ -53,8 +53,11 @@ Some Mac apps open detached secondary windows (for example, Quick Look
 attachment previews in Messages or floating picture-in-picture windows).
 Frostlight tracks newly opened windows from the same process:
 
-- Detached floating or preview windows can automatically spawn a companion
-  mirror on Linux so they don't disappear behind the main window.
+- Every detached normal window or floating panel the app opens during a
+  session, such as a new document or a floating preview, spawns one companion
+  mirror on Linux. Where it opens and what input opened it don't matter.
+  Sheets and dialogs stay with their window. A window that was already open
+  when the session started does not open by itself; use Include window.
 - If another Mac window steals keyboard or pointer focus from an isolated
   window mirror, the viewer displays a local recovery banner (**Focus on Mac**,
   **Include window**, or **Dismiss**) instead of silently dropping input.

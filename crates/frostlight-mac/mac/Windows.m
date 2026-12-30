@@ -1,7 +1,7 @@
 #import "Host.h"
 #import "WindowGeometry.h"
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
-#include <stdatomic.h>
+#include <dlfcn.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -33,10 +33,10 @@ static SharedState shared;
 static NSRunningApplication *owner;
 static NSSet<NSNumber *> *secondary;
 static NSMutableSet<NSNumber *> *seenOnScreen;
-static NSMutableDictionary<NSNumber *, NSNumber *> *appearedAt;
-static NSMutableSet<NSNumber *> *spawnedChildren;
+// Main queue only, kept for the whole session.
+static NSMutableSet<NSNumber *> *preexisting, *spawnedChildren, *rejected;
+static NSArray<NSDictionary *> *ownerRows;
 static NSMutableSet<NSNumber *> *unshareable;
-static atomic_uint_least64_t lastPressNs, lastReleaseNs;
 
 static uint64_t monotonicNs(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 static double monotonicSeconds(void) { return (double)monotonicNs() * 1e-9; }
@@ -477,8 +477,6 @@ bool deliverInput(CGEventRef event, uint8_t kind, bool down) {
         if (element)
             CFRelease(element);
     }
-    if (kind == 'K' || kind == 'B')
-        atomic_store(down ? &lastPressNs : &lastReleaseNs, monotonicNs());
     if ((!release && (kind == 'K' || kind == 'B')) || kind == 'W')
         publishBlocked(0, 0, false);
     if (kind == 'K')
@@ -494,9 +492,10 @@ static CGSize pixels(CGSize points) {
                       MAX(2, (int)round(points.height * scale) & ~1));
 }
 
-// Scan on-screen windows of the owning app in front-to-back order, updating
-// visibility provenance and returning visible rows strictly above `mirror.selected`.
-static NSArray<NSDictionary *> *scanOwnerWindowsAbove(BOOL recordAppeared, double now) {
+// Scan on-screen windows of the owning app in front-to-back order. Keeps all of
+// them in ownerRows and returns those strictly above `mirror.selected`.
+static NSArray<NSDictionary *> *scanOwnerWindowsAbove(void) {
+    NSMutableArray<NSDictionary *> *all = [NSMutableArray array];
     NSArray *allRows = CFBridgingRelease(CGWindowListCopyWindowInfo(
         kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
     NSMutableSet<NSNumber *> *current = [NSMutableSet set];
@@ -516,36 +515,195 @@ static NSArray<NSDictionary *> *scanOwnerWindowsAbove(BOOL recordAppeared, doubl
         if (!rowBounds(row, &rect) || [row[(__bridge id)kCGWindowAlpha] doubleValue] <= 0)
             continue;
         [current addObject:number];
-        if (![seenOnScreen containsObject:number]) {
-            [seenOnScreen addObject:number];
-            if (recordAppeared)
-                appearedAt[number] = @(now);
-        }
+        [seenOnScreen addObject:number];
+        [all addObject:row];
         if (!seenSelected)
             [above addObject:row];
     }
+    // A minimized window or one on another Space is off screen but still
+    // exists, and its mirror stays open. Only closed windows are forgotten.
     NSMutableSet<NSNumber *> *gone = [seenOnScreen mutableCopy];
     [gone minusSet:current];
+    if (gone.count) {
+        NSArray *existing = CFBridgingRelease(CGWindowListCopyWindowInfo(
+            kCGWindowListOptionAll | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+        for (NSDictionary *row in existing) {
+            NSNumber *number = row[(__bridge id)kCGWindowNumber];
+            if (number && [row[(__bridge id)kCGWindowOwnerPID] intValue] == owner.processIdentifier)
+                [gone removeObject:number];
+        }
+    }
     for (NSNumber *old in gone) {
         [seenOnScreen removeObject:old];
-        [appearedAt removeObjectForKey:old];
         [spawnedChildren removeObject:old];
+        [rejected removeObject:old];
         [unshareable removeObject:old];
     }
+    ownerRows = all;
     return above;
 }
 
-// Resolve inline attached UI (sheets, dialogs, popups) while spawning separate
-// viewer windows for floating panels (layer 3..100) and remote-triggered child
-// windows (layer 0) via the pure `classifyCompanion` policy.
+static LayerClass layerClass(int layer) {
+    return layer == 0 ? LayerNormal : companionIsFloatingLayer(layer) ? LayerFloating : LayerOther;
+}
+
+// WindowServer's parent of each window, when it has one. Loaded at run time;
+// without it, attachment falls back to the Accessibility parent.
+static NSDictionary *windowParents(NSArray *ids) {
+    static int (*connection)(void);
+    static CFTypeRef (*query)(int, CFArrayRef, int), (*windows)(CFTypeRef);
+    static bool (*advance)(CFTypeRef);
+    static uint32_t (*wid)(CFTypeRef), (*parent)(CFTypeRef);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        void *lib = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight",
+                           RTLD_LAZY | RTLD_LOCAL);
+        if (!lib)
+            return;
+        connection = dlsym(lib, "SLSMainConnectionID");
+        query = dlsym(lib, "SLSWindowQueryWindows");
+        windows = dlsym(lib, "SLSWindowQueryResultCopyWindows");
+        advance = dlsym(lib, "SLSWindowIteratorAdvance");
+        wid = dlsym(lib, "SLSWindowIteratorGetWindowID");
+        parent = dlsym(lib, "SLSWindowIteratorGetParentID");
+    });
+    if (!ids.count || !connection || !query || !windows || !advance || !wid || !parent)
+        return @{};
+    CFTypeRef result = query(connection(), (__bridge CFArrayRef)ids, (int)ids.count);
+    CFTypeRef it = result ? windows(result) : NULL;
+    NSMutableDictionary *index = [NSMutableDictionary dictionary];
+    if (it) {
+        while (advance(it)) {
+            if (parent(it))
+                index[@(wid(it))] = @(parent(it));
+        }
+        CFRelease(it);
+    }
+    if (result)
+        CFRelease(result);
+    return index;
+}
+
+// False when Accessibility could not answer, so an unknown window stays pending.
+static bool axAttached(AXUIElementRef window, bool *attached) {
+    CFTypeRef role = NULL, up = NULL;
+    AXError a = AXUIElementCopyAttributeValue(window, kAXRoleAttribute, &role);
+    if (a != kAXErrorSuccess)
+        return false;
+    id r = CFBridgingRelease(role);
+    if ([r isEqual:@"AXSheet"]) {
+        *attached = true;
+        return true;
+    }
+    AXError b = AXUIElementCopyAttributeValue(window, kAXParentAttribute, &up);
+    if (b == kAXErrorNoValue) {
+        *attached = false;
+        return true;
+    }
+    if (b != kAXErrorSuccess || !up)
+        return false;
+    id parent = CFBridgingRelease(up);
+    CFTypeRef parentRole = NULL;
+    AXError c = AXUIElementCopyAttributeValue((__bridge AXUIElementRef)parent, kAXRoleAttribute,
+                                              &parentRole);
+    if (c != kAXErrorSuccess)
+        return false;
+    id pr = parentRole ? CFBridgingRelease(parentRole) : nil;
+    *attached = [pr isEqual:@"AXWindow"];
+    return true;
+}
+
+// False when Accessibility could not answer, so an unknown window is not
+// mistaken for a document.
+static bool axDialog(AXUIElementRef window, bool *dialog) {
+    CFTypeRef modal = NULL, subrole = NULL;
+    AXError a = AXUIElementCopyAttributeValue(window, kAXModalAttribute, &modal);
+    AXError b = AXUIElementCopyAttributeValue(window, kAXSubroleAttribute, &subrole);
+    bool known = (a == kAXErrorSuccess || a == kAXErrorNoValue || a == kAXErrorAttributeUnsupported) &&
+                 (b == kAXErrorSuccess || b == kAXErrorNoValue || b == kAXErrorAttributeUnsupported);
+    id m = modal ? CFBridgingRelease(modal) : nil;
+    id s = subrole ? CFBridgingRelease(subrole) : nil;
+    *dialog = [m boolValue] || [s isEqual:@"AXDialog"] || [s isEqual:@"AXSystemDialog"];
+    return known;
+}
+
+// Give every detached window the app opened during this session its own viewer.
+static void spawnNewWindows(void) {
+    if (mirror.layer != 0)
+        return;
+    NSMutableArray<NSDictionary *> *fresh = [NSMutableArray array];
+    for (NSDictionary *row in ownerRows) {
+        NSNumber *number = row[(__bridge id)kCGWindowNumber];
+        SpawnCandidate c = {.mirrorNormal = true,
+                            .preexisting = [preexisting containsObject:number],
+                            .handled = [spawnedChildren containsObject:number] ||
+                                       [rejected containsObject:number],
+                            .layer = layerClass([row[(__bridge id)kCGWindowLayer] intValue])};
+        if (spawnPending(c))
+            [fresh addObject:row];
+    }
+    if (!fresh.count)
+        return;
+    NSDictionary *parents = windowParents([fresh valueForKey:(__bridge NSString *)kCGWindowNumber]);
+    NSMutableDictionary<NSNumber *, id> *listed = [NSMutableDictionary dictionary];
+    NSMutableArray *exposed =
+        [NSMutableArray arrayWithArray:attribute(mirror.app, kAXWindowsAttribute) ?: @[]];
+    for (id key in @[ (__bridge id)kAXFocusedWindowAttribute, (__bridge id)kAXMainWindowAttribute ]) {
+        id item = attribute(mirror.app, (__bridge CFStringRef)key);
+        if (item)
+            [exposed addObject:item];
+    }
+    for (id item in exposed) {
+        CGWindowID wid = identifier((__bridge AXUIElementRef)item);
+        if (wid)
+            listed[@(wid)] = item;
+    }
+    for (NSDictionary *row in fresh) {
+        NSNumber *number = row[(__bridge id)kCGWindowNumber];
+        if (parents[number]) {
+            [rejected addObject:number]; // WindowServer attaches it to another window.
+            continue;
+        }
+        AXUIElementRef window = (__bridge AXUIElementRef)listed[number];
+        if (!window)
+            continue;
+        bool dialog = false;
+        bool known = axDialog(window, &dialog);
+        if (!known && !dialog)
+            continue; // Metadata unavailable: decide on a later pass.
+        if (dialog) {
+            [rejected addObject:number];
+            continue;
+        }
+        bool attached = false;
+        if (!attached && !axAttached(window, &attached))
+            continue; // Metadata unavailable: decide on a later pass.
+        SpawnCandidate c = {.mirrorNormal = true,
+                            .attached = attached,
+                            .dialog = dialog,
+                            .exposed = true,
+                            .layer = layerClass([row[(__bridge id)kCGWindowLayer] intValue])};
+        SpawnKind kind = spawnKind(c);
+        if (kind == SpawnNone) {
+            // Attached windows and dialogs stay with their own window.
+            [rejected addObject:number];
+            continue;
+        }
+        [spawnedChildren addObject:number];
+        spawnChildWindow(number.unsignedIntValue, kind == SpawnFloat,
+                         row[(__bridge id)kCGWindowName]);
+    }
+}
+
+// Resolve inline attached UI (sheets, dialogs, popups).
 static NSDictionary<NSNumber *, NSValue *> *companions(CGRect parent) {
     if (!mirror.window || owner.terminated) {
         mirror.wasFocused = false;
         mirror.modal = 0;
         return @{};
     }
-    double now = monotonicSeconds();
-    NSArray<NSDictionary *> *above = scanOwnerWindowsAbove(owner.active, now);
+    NSArray<NSDictionary *> *above = scanOwnerWindowsAbove();
+    spawnNewWindows();
     if (!owner.active) {
         mirror.wasFocused = false;
         mirror.modal = 0;
@@ -562,8 +720,6 @@ static NSDictionary<NSNumber *, NSValue *> *companions(CGRect parent) {
         mirror.modal = focusedWid;
     }
 
-    double lastPress = (double)atomic_load(&lastPressNs) * 1e-9;
-    double lastRelease = (double)atomic_load(&lastReleaseNs) * 1e-9;
     NSMutableDictionary *result = [NSMutableDictionary dictionary];
     for (NSDictionary *row in above) {
         NSNumber *number = row[(__bridge id)kCGWindowNumber];
@@ -576,24 +732,15 @@ static NSDictionary<NSNumber *, NSValue *> *companions(CGRect parent) {
             .wid = number.unsignedIntValue,
             .layer = layer,
             .rect = chosen,
-            .alreadySpawned = [spawnedChildren containsObject:number],
             .unshareable = [unshareable containsObject:number],
-            .appearedAt = [appearedAt[number] doubleValue],
         };
-        CompanionAction decision = classifyCompanion(
-            candidate, parent, mirror.selected, mirror.layer, focusedWid, mirror.modal,
-            mirror.wasFocused, lastPress, lastRelease, now);
+        CompanionAction decision =
+            classifyCompanion(candidate, parent, mirror.selected, focusedWid, mirror.modal);
         switch (decision) {
         case CompanionIgnore:
             break;
         case CompanionComposite:
             result[number] = [NSValue valueWithRect:chosen];
-            break;
-        case CompanionSpawnFloat:
-        case CompanionSpawnTile:
-            [spawnedChildren addObject:number];
-            spawnChildWindow(candidate.wid, decision == CompanionSpawnFloat,
-                             row[(__bridge id)kCGWindowName]);
             break;
         }
     }
@@ -790,10 +937,19 @@ void startWindow(SCWindow *target, int rate, bool allowed) {
         fail(@"Application closed");
     secondary = [NSSet set];
     seenOnScreen = [NSMutableSet set];
-    appearedAt = [NSMutableDictionary dictionary];
     spawnedChildren = [NSMutableSet set];
+    rejected = [NSMutableSet set];
     unshareable = [NSMutableSet set];
-    scanOwnerWindowsAbove(NO, monotonicSeconds());
+    scanOwnerWindowsAbove();
+    preexisting = [seenOnScreen mutableCopy];
+    // Windows that exist but are minimized or on another Space were open too.
+    NSArray *existing = CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionAll | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    for (NSDictionary *row in existing) {
+        NSNumber *number = row[(__bridge id)kCGWindowNumber];
+        if (number && [row[(__bridge id)kCGWindowOwnerPID] intValue] == owner.processIdentifier)
+            [preexisting addObject:number];
+    }
     if (allowed) {
         attachInput();
         stageWindowIfEligible();

@@ -72,60 +72,27 @@ static inline bool companionIsPopupLayer(int layer) {
     return layer >= kCGPopUpMenuWindowLevel;
 }
 
-// Admit a layer-0 window of the same app as a transient companion only when it
-// newly appeared on screen shortly after a delivered remote input, stole focus
-// directly from the mirrored group, and overlaps the parent window.
-static inline bool companionIsProvenanceTransient(bool wasFocused, bool overlapsParent,
-                                                  double appearedAt, double lastPressAt,
-                                                  double lastReleaseAt, double now) {
-    if (!wasFocused || !overlapsParent || appearedAt <= 0 || now < appearedAt)
-        return false;
-    if (now - appearedAt > 2.0)
-        return false;
-    bool fromPress =
-        lastPressAt > 0 && appearedAt >= lastPressAt && appearedAt - lastPressAt <= 1.5;
-    bool fromRelease =
-        lastReleaseAt > 0 && appearedAt >= lastReleaseAt && appearedAt - lastReleaseAt <= 1.5;
-    return fromPress || fromRelease;
-}
-
 typedef enum {
     CompanionIgnore = 0,
     CompanionComposite = 1,
-    CompanionSpawnFloat = 2,
-    CompanionSpawnTile = 3,
 } CompanionAction;
 
 typedef struct {
     uint32_t wid;
     int layer;
     CGRect rect;
-    bool alreadySpawned;
     bool unshareable;
-    double appearedAt;
 } CompanionCandidate;
 
-// Pure policy classifying each same-app window above `selected` into inline
-// compositing (modals/popups), spawning a separate floating or tiled viewer
-// window, or ignoring it.
+// Pure policy for compositing modals and popups inline. Detached windows get
+// their own viewers through spawnKind().
 static inline CompanionAction classifyCompanion(CompanionCandidate c, CGRect parent,
-                                                uint32_t selected, int selectedLayer,
-                                                uint32_t focusedWid, uint32_t modalWid,
-                                                bool wasFocused, double lastPressAt,
-                                                double lastReleaseAt, double now) {
+                                                uint32_t selected, uint32_t focusedWid,
+                                                uint32_t modalWid) {
     if (!c.wid || c.wid == selected || CGRectIsEmpty(c.rect))
         return CompanionIgnore;
     bool isModal = modalWid != 0 && c.wid == modalWid;
     bool overlaps = CGRectIntersectsRect(parent, c.rect);
-    if (selectedLayer == 0 && !c.alreadySpawned && !isModal) {
-        if (companionIsFloatingLayer(c.layer) && overlaps &&
-            (focusedWid == selected || focusedWid == c.wid))
-            return CompanionSpawnFloat;
-        if (c.layer == 0 && focusedWid == c.wid &&
-            companionIsProvenanceTransient(wasFocused, overlaps, c.appearedAt, lastPressAt,
-                                           lastReleaseAt, now))
-            return CompanionSpawnTile;
-    }
     bool groupFocused = (focusedWid == selected) || (modalWid != 0 && focusedWid == modalWid);
     if (!groupFocused || c.unshareable)
         return CompanionIgnore;
@@ -134,4 +101,31 @@ static inline CompanionAction classifyCompanion(CompanionCandidate c, CGRect par
     if (companionIsPopupLayer(c.layer) && overlaps)
         return CompanionComposite;
     return CompanionIgnore;
+}
+
+// Separate viewers for detached windows the app opens during a session.
+typedef enum { SpawnNone, SpawnTile, SpawnFloat } SpawnKind;
+typedef enum { LayerNormal, LayerFloating, LayerOther } LayerClass;
+
+typedef struct {
+    bool mirrorNormal; // this mirror shows a normal window
+    bool preexisting;  // on screen when the session started
+    bool handled;      // already decided in this session
+    bool attached;     // belongs to another window
+    bool dialog;       // a dialog, which stays with inline compositing
+    bool exposed;      // Accessibility lists it as a top-level window
+    LayerClass layer;
+} SpawnCandidate;
+
+// Whether a window may still be spawned, before asking Accessibility.
+static inline bool spawnPending(SpawnCandidate c) {
+    return c.mirrorNormal && !c.preexisting && !c.handled && !c.attached && !c.dialog &&
+           c.layer != LayerOther;
+}
+
+// Neither position, stacking, focus nor the input that opened it matters.
+static inline SpawnKind spawnKind(SpawnCandidate c) {
+    if (!spawnPending(c) || !c.exposed)
+        return SpawnNone;
+    return c.layer == LayerFloating ? SpawnFloat : SpawnTile;
 }
