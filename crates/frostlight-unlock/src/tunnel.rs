@@ -30,11 +30,41 @@ pub struct Tunnel {
     child: Option<Child>,
     stdin: Option<ChildStdin>,
     stdout: Option<ChildStdout>,
+    registration: Option<crate::reconnect::Registration>,
 }
 
 /// Keeps the underlying SSH tunnel child process alive and cleans it up on Drop.
 pub struct TunnelGuard {
     child: Child,
+    registration: Option<crate::reconnect::Registration>,
+    lifecycle: Option<std::sync::Arc<crate::lifecycle::Shared>>,
+    retained: Vec<std::os::fd::OwnedFd>,
+}
+
+impl TunnelGuard {
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Keep both pipe ends open until this guard closes the tunnel. Local
+    /// streams and the pointer server can be dropped before the guard, and
+    /// closing them must not start Screen Sharing teardown before the lifecycle
+    /// watcher has subscribed and recorded its teardown counter.
+    pub fn attach_lifecycle(
+        &mut self,
+        lifecycle: std::sync::Arc<crate::lifecycle::Shared>,
+        reader: &ChildStdout,
+        writer: &ChildStdin,
+    ) -> Result<()> {
+        use std::os::fd::AsFd;
+        let retained = vec![
+            reader.as_fd().try_clone_to_owned()?,
+            writer.as_fd().try_clone_to_owned()?,
+        ];
+        self.retained = retained;
+        self.lifecycle = Some(lifecycle);
+        Ok(())
+    }
 }
 
 impl Tunnel {
@@ -53,7 +83,15 @@ impl Tunnel {
             child: Some(child),
             stdin: Some(stdin),
             stdout: Some(stdout),
+            registration: None,
         })
+    }
+
+    pub fn set_deadline(&mut self, deadline: &std::sync::Arc<crate::reconnect::Deadline>) {
+        self.registration = None;
+        if let Some(child) = self.child.as_ref() {
+            self.registration = Some(deadline.register(child.id()));
+        }
     }
 
     pub fn io_mut(&mut self) -> (&mut ChildStdout, &mut ChildStdin) {
@@ -68,7 +106,22 @@ impl Tunnel {
         let Some(child) = self.child.as_mut() else {
             return false;
         };
-        if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+        if self.registration.is_some() {
+            // Keep the child unreaped so the deadline cannot signal a reused PID.
+            // SAFETY: info is a valid output structure and the child belongs to us.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let rc = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    child.id() as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            if rc != 0 || unsafe { info.si_pid() } != 0 {
+                return false;
+            }
+        } else if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
             return false;
         }
         self.stdout
@@ -80,12 +133,23 @@ impl Tunnel {
         let stdout = self.stdout.take().expect("tunnel stdout present");
         let stdin = self.stdin.take().expect("tunnel stdin present");
         let child = self.child.take().expect("tunnel child present");
-        (TunnelGuard { child }, stdout, stdin)
+        let registration = self.registration.take();
+        (
+            TunnelGuard {
+                child,
+                registration,
+                lifecycle: None,
+                retained: Vec::new(),
+            },
+            stdout,
+            stdin,
+        )
     }
 }
 
 impl Drop for Tunnel {
     fn drop(&mut self) {
+        self.registration = None;
         if let Some(child) = self.child.as_mut() {
             let _ = child.kill();
             let _ = child.wait();
@@ -95,8 +159,13 @@ impl Drop for Tunnel {
 
 impl Drop for TunnelGuard {
     fn drop(&mut self) {
+        self.registration = None;
+        if let Some(lifecycle) = self.lifecycle.as_ref() {
+            lifecycle.before_tunnel_close();
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
+        self.retained.clear();
     }
 }
 
@@ -143,6 +212,40 @@ mod tests {
         assert!(fd_idle(c.as_raw_fd()));
         drop(d);
         assert!(!fd_idle(c.as_raw_fd()));
+        Ok(())
+    }
+
+    #[test]
+    fn retained_pipes_stay_open_until_tunnel_guard_drops() -> Result<()> {
+        let mut child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let reader = child.stdout.take().unwrap();
+        let writer = child.stdin.take().unwrap();
+        let mut guard = TunnelGuard {
+            child,
+            registration: None,
+            lifecycle: None,
+            retained: Vec::new(),
+        };
+        guard.attach_lifecycle(
+            std::sync::Arc::new(crate::lifecycle::Shared::default()),
+            &reader,
+            &writer,
+        )?;
+        let mut observer = std::fs::File::from(guard.retained[0].try_clone()?);
+        drop(reader);
+        drop(writer);
+        // cat is still alive because the retained stdin descriptor prevents EOF.
+        assert!(guard.child.try_wait()?.is_none());
+        let mut input = std::fs::File::from(guard.retained[1].try_clone()?);
+        input.write_all(b"x")?;
+        let mut byte = [0u8; 1];
+        std::io::Read::read_exact(&mut observer, &mut byte)?;
+        assert_eq!(&byte, b"x");
+        drop(guard);
+        assert_eq!(std::io::Read::read(&mut observer, &mut byte)?, 0);
         Ok(())
     }
 

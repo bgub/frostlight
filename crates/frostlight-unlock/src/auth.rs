@@ -113,13 +113,77 @@ pub fn hello<R: Read, W: Write>(reader: &mut R, writer: &mut W) -> Result<()> {
     Ok(())
 }
 
+/// The Mac explicitly rejected the supplied credentials.
+#[derive(Debug)]
+pub struct CredentialRejected(pub u32);
+
+impl std::fmt::Display for CredentialRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Mac sign-in rejected (RFB status {})", self.0)
+    }
+}
+impl std::error::Error for CredentialRejected {}
+
+pub fn check_security_result(result: u32) -> Result<()> {
+    match result {
+        0 => Ok(()),
+        // RFC 6143: 1 means authentication failed.
+        1 => Err(CredentialRejected(result).into()),
+        other => bail!("unexpected RFB SecurityResult {other}"),
+    }
+}
+
+/// A warmed connection closed before any credentials were sent.
+#[derive(Debug)]
+pub struct TransportClosed;
+
+impl std::fmt::Display for TransportClosed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Screen Sharing connection closed before authentication")
+    }
+}
+impl std::error::Error for TransportClosed {}
+
+pub fn is_transport_error(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        if cause.downcast_ref::<TransportClosed>().is_some() {
+            return true;
+        }
+        cause.downcast_ref::<std::io::Error>().is_some_and(|e| {
+            matches!(
+                e.kind(),
+                std::io::ErrorKind::UnexpectedEof
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::ConnectionRefused
+                    | std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::NotConnected
+                    | std::io::ErrorKind::TimedOut
+            )
+        })
+    })
+}
+
 /// Runs Apple RFB security type 33 (RSA username encryption + SRP-6a SHA-512) and
 /// returns the 16-byte AES key-wrapping key derived from SHA-256(K)[0..16].
+#[cfg(test)]
 pub fn login<R: Read, W: Write>(
     reader: &mut R,
     writer: &mut W,
     user: &str,
     password: &[u8],
+) -> Result<Zeroizing<[u8; 16]>> {
+    login_with(reader, writer, user, password, &mut || Ok(()))
+}
+
+/// Like `login`, calling `before_credentials` immediately before the first
+/// credential-bearing write. An error from that callback prevents the write.
+pub fn login_with<R: Read, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    user: &str,
+    password: &[u8],
+    before_credentials: &mut dyn FnMut() -> Result<()>,
 ) -> Result<Zeroizing<[u8; 16]>> {
     validate_user(user)?;
     validate_password_bytes(password)?;
@@ -160,6 +224,7 @@ pub fn login<R: Read, W: Write>(
     req[0..10].copy_from_slice(b"\x01\x00RSA1\x00\x02\x01\x00");
     req[10..266].copy_from_slice(&ciphertext);
 
+    before_credentials()?;
     writer.write_all(&(USERNAME_FRAME_LEN as u32).to_be_bytes())?;
     writer.write_all(&req)?;
     writer.flush()?;
@@ -216,7 +281,7 @@ pub fn login<R: Read, W: Write>(
         .read_exact(&mut res_buf)
         .context("reading RFB SecurityResult")?;
     let result = u32::from_be_bytes(res_buf);
-    ensure!(result == 0, "Mac sign-in rejected (RFB status {result})");
+    check_security_result(result)?;
 
     Ok(proof.wrap_key)
 }

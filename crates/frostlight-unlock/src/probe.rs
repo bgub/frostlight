@@ -140,6 +140,88 @@ pub fn observe(machine: &Machine, expected: Option<(u64, &str)>) -> Result<Obser
     observe_with(expected, || query_console(machine), thread::sleep)
 }
 
+/// One blocking console observation used before reconnecting. No polling or
+/// timed retries; the shared deadline kills the SSH process if it stalls.
+pub fn observe_for_reconnect(
+    machine: &Machine,
+    session_id: u64,
+    user: &str,
+    deadline: &std::sync::Arc<crate::reconnect::Deadline>,
+) -> Result<ObservedConsole> {
+    ensure!(destination(&machine.host), "invalid SSH destination");
+    let mut child = transport(&machine.host, None, false)
+        .arg(format!("{BRIDGE} unlock-console"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("checking the Mac console before reconnecting")?;
+    let registration = deadline.register(child.id());
+    let mut stdout = child
+        .stdout
+        .take()
+        .context("console probe stdout missing")?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .context("console probe stderr missing")?;
+    let errors = thread::spawn(move || {
+        let mut data = Vec::new();
+        let _ = stderr.read_to_end(&mut data);
+        data
+    });
+    let mut out = Vec::new();
+    let read = stdout.read_to_end(&mut out);
+
+    // Wait for exit without reaping, then unregister before reaping.
+    let waited = loop {
+        // SAFETY: info is valid and child has not been reaped.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let rc = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                child.id() as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        if rc == 0 {
+            break Ok(());
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::Interrupted {
+            break Err(e);
+        }
+    };
+    if waited.is_err() || read.is_err() {
+        let _ = child.kill();
+    }
+    drop(registration);
+    let status = child.wait()?;
+    let errors = errors.join().unwrap_or_default();
+    waited?;
+    read?;
+    ensure!(
+        status.success(),
+        "checking the Mac console before reconnecting failed: {}",
+        String::from_utf8_lossy(&errors)
+            .lines()
+            .next()
+            .unwrap_or("")
+    );
+    let status: ConsoleStatus =
+        serde_json::from_slice(&out).context("parsing the Mac console state")?;
+    ensure!(status.console, "Mac user does not own the active console");
+    ensure!(
+        status.session_id == session_id && status.user == user,
+        "Mac console session changed"
+    );
+    let locked = status
+        .locked
+        .context("Mac lock state is indeterminate; no credentials sent")?;
+    Ok(ObservedConsole { status, locked })
+}
+
 pub fn finish_unlock(machine: &Machine, session_id: u64) -> Result<()> {
     ensure!(session_id > 0, "invalid session ID");
     let _ = run_bridge_command(machine, &format!("unlock-finish {session_id}"))?;
